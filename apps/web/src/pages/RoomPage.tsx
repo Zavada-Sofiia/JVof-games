@@ -11,6 +11,8 @@ import {
   type RoomVisibility,
 } from '@jvof/shared';
 import { ChatPanel } from '../components/ChatPanel';
+import { AdminPanel } from '../components/room/AdminPanel';
+import { LobbySetup } from '../components/room/LobbySetup';
 import { MicIcon, MicOffIcon, SettingsIcon, VideoIcon, VideoOffIcon } from '../components/icons';
 import { FriendsPanel } from '../components/FriendsPanel';
 import { DeviceCheck, DevicePickers, RemoteAudio, VideoEl, useAudioLevel } from '../components/media';
@@ -26,7 +28,7 @@ import { useAuth } from '../store/auth';
 import { useMedia } from '../store/media';
 import { toast, toastError } from '../store/ui';
 
-type SideTab = 'game' | 'chat' | 'people';
+type SideTab = 'game' | 'chat' | 'people' | 'admin';
 
 export default function RoomPage() {
   const code = (useParams().code ?? '').toUpperCase();
@@ -75,6 +77,8 @@ function Room({ code }: { code: string }) {
   const [chat, setChat] = useState<ChatMessageDto[]>([]);
   const [streams, setStreams] = useState<Map<string, MediaStream>>(new Map());
   const [tab, setTab] = useState<SideTab>('game');
+  const [presetRoles, setPresetRoles] = useState<Record<string, string> | null>(null);
+  const [setupOpen, setSetupOpen] = useState(true);
   const [unread, setUnread] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [meshReady, setMeshReady] = useState(false);
@@ -140,6 +144,8 @@ function Room({ code }: { code: string }) {
     s.on('room:state', onState);
     s.on('player:view', setView);
     s.on('room:access', setAccess);
+    const onAdmin = (a: { presetRoles: Record<string, string> | null }) => setPresetRoles(a.presetRoles);
+    s.on('room:admin', onAdmin);
     s.on('room:chat', onChat);
     s.on('room:chat_sync', setChat);
     s.on('room:kicked', onKicked);
@@ -151,6 +157,7 @@ function Room({ code }: { code: string }) {
       s.off('room:state', onState);
       s.off('player:view', setView);
       s.off('room:access', setAccess);
+      s.off('room:admin', onAdmin);
       s.off('room:chat', onChat);
       s.off('room:chat_sync', setChat);
       s.off('room:kicked', onKicked);
@@ -237,6 +244,8 @@ function Room({ code }: { code: string }) {
 
   const module = gameModules.find((g) => g.id === state.gameType)!;
   const isAdmin = state.adminId === me.id;
+  // Адмін у лобі бачить великий екран «Налаштування партії», відео — маленькою смугою зверху
+  const showSetup = isAdmin && state.status === 'lobby' && setupOpen;
   const nick = (id: string | null | undefined) => state.members.find((m) => m.id === id)?.nickname ?? (id ? '???' : '—');
   const gameProps: GameProps | null =
     client && state.game
@@ -262,11 +271,15 @@ function Room({ code }: { code: string }) {
   return (
     <div className="room">
       <div className="room-main">
-        {gameProps && client ? <client.Bar {...gameProps} /> : <LobbyBar state={state} />}
+        {gameProps && client ? (
+          <client.Bar {...gameProps} />
+        ) : (
+          <LobbyBar state={state} setup={showSetup ? 'open' : isAdmin && state.status === 'lobby' ? 'closed' : undefined} onToggleSetup={() => setSetupOpen(!setupOpen)} />
+        )}
         <div
-          className={`video-grid ${grid ? 'fitted' : ''}`}
-          ref={gridRef}
-          style={grid ? { gridTemplateColumns: `repeat(${grid.cols}, ${grid.width}px)` } : undefined}
+          className={showSetup ? 'video-strip' : `video-grid ${grid ? 'fitted' : ''}`}
+          ref={showSetup ? undefined : gridRef}
+          style={!showSetup && grid ? { gridTemplateColumns: `repeat(${grid.cols}, ${grid.width}px)` } : undefined}
         >
           {tiles.map((m) => (
             <Tile
@@ -285,6 +298,7 @@ function Room({ code }: { code: string }) {
             />
           ))}
         </div>
+        {showSetup && <LobbySetup state={state} presetRoles={presetRoles} />}
       </div>
 
       <aside className="room-side">
@@ -305,6 +319,11 @@ function Room({ code }: { code: string }) {
             <button className={`tab ${tab === 'people' ? 'active' : ''}`} onClick={() => setTab('people')}>
               Учасники
             </button>
+            {isAdmin && (
+              <button className={`tab ${tab === 'admin' ? 'active' : ''}`} onClick={() => setTab('admin')}>
+                👑 Адмін
+              </button>
+            )}
           </div>
         </div>
         <div className="room-side-body">
@@ -312,10 +331,12 @@ function Room({ code }: { code: string }) {
             (gameProps && client ? (
               <client.Panel {...gameProps} />
             ) : (
-              <LobbyPanel state={state} meId={me.id} isAdmin={isAdmin} schema={module.settingsSchema} normalize={module.normalizeSettings} minPlayers={module.minPlayers} maxPlayers={module.maxPlayers} />
+              <LobbyPanel state={state} meId={me.id} isAdmin={false} schema={module.settingsSchema} normalize={module.normalizeSettings} minPlayers={module.minPlayers} maxPlayers={module.maxPlayers} />
             ))}
           {tab === 'chat' && <ChatPanel messages={chat} access={access} meId={me.id} />}
-          {tab === 'people' && <PeoplePanel state={state} meId={me.id} isAdmin={isAdmin} />}
+          {tab === 'people' && <PeoplePanel state={state} meId={me.id} isAdmin={false} />}
+          {tab === 'admin' && isAdmin && <AdminPanel state={state} meId={me.id} />}
+          {tab === 'admin' && !isAdmin && <div className="faint">Права адміна зараз в іншого учасника.</div>}
         </div>
       </aside>
 
@@ -519,7 +540,7 @@ function Tile({
 
 const VIS_TITLE: Record<RoomVisibility, string> = { private: 'Приватна (за кодом)', friends: 'Лише для друзів', public: 'Публічна' };
 
-function LobbyBar({ state }: { state: RoomStateDto }) {
+function LobbyBar({ state, setup, onToggleSetup }: { state: RoomStateDto; setup?: 'open' | 'closed'; onToggleSetup?: () => void }) {
   const link = `${location.origin}/room/${state.code}`;
   return (
     <div className="phase-bar">
@@ -529,6 +550,11 @@ function LobbyBar({ state }: { state: RoomStateDto }) {
         </div>
         <div className="faint">{state.policy.note}</div>
       </div>
+      {setup && (
+        <button className="btn sm" onClick={onToggleSetup}>
+          {setup === 'open' ? '🎥 Велике відео' : '⚙️ Налаштування партії'}
+        </button>
+      )}
       <button className="btn sm" onClick={() => copyText(state.code, 'Код скопійовано')}>
         Код
       </button>

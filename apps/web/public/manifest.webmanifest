@@ -1,0 +1,21 @@
+{
+  "name": "JVof games",
+  "short_name": "JVof",
+  "description": "Мафія, Шпигун та інші ігри з друзями: відео, голос і гра в одній кімнаті",
+  "lang": "uk",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#07060e",
+  "theme_color": "#8b5cf6",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Мафія", "url": "/mafia", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Шпигун", "url": "/spyfall", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

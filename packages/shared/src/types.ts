@@ -16,6 +16,8 @@ export interface MeDto extends PublicUser {
   createdAt: string;
   /** Коли знову можна змінити нікнейм (ISO), або null якщо вже можна */
   nicknameChangeAvailableAt: string | null;
+  /** Власник сайту (SITE_OWNER_EMAILS): може роздавати ролі вручну */
+  isOwner: boolean;
 }
 
 export interface AuthResponse {
@@ -207,7 +209,7 @@ export interface ClientToServerEvents {
   'room:ready': (p: { ready: boolean }) => void;
   'room:media': (p: { mic: boolean; cam: boolean }) => void;
   'room:chat': (p: { channel: string; text: string }, ack: Ack) => void;
-  'room:update': (p: { visibility?: RoomVisibility; maxPlayers?: number; settings?: Record<string, unknown> }, ack: Ack) => void;
+  'room:update': (p: { visibility?: RoomVisibility; maxPlayers?: number; settings?: Record<string, unknown>; gameType?: string }, ack: Ack) => void;
   'room:set_role': (p: { role: RoomMemberRole }, ack: Ack) => void;
   'admin:transfer': (p: { userId: string }, ack: Ack) => void;
   'admin:mute': (p: { userId: string; kind: 'mic' | 'cam'; muted: boolean }, ack: Ack) => void;
@@ -217,6 +219,14 @@ export interface ClientToServerEvents {
     p: { type: 'next' | 'pause' | 'resume' | 'extend' | 'stop' | 'rematch'; seconds?: number },
     ack: Ack,
   ) => void;
+  /** Адмін робить учасника гравцем або глядачем (у лобі) */
+  'admin:set_role': (p: { userId: string; role: RoomMemberRole }, ack: Ack) => void;
+  /** Вивести гравця з поточної партії (він вибуває, але лишається в кімнаті) */
+  'admin:remove_from_game': (p: { userId: string }, ack: Ack) => void;
+  'admin:mute_all': (p: { kind: 'mic' | 'cam'; muted: boolean }, ack: Ack) => void;
+  'admin:clear_chat': (ack: Ack) => void;
+  /** Ручна роздача ролей (лише власниця сайту). null — скасувати */
+  'admin:assign_roles': (p: { roles: Record<string, string> | null }, ack: Ack) => void;
   'game:action': (p: { action: unknown }, ack: Ack) => void;
   'rtc:signal': (p: { to: string; signal: RtcSignal }) => void;
 }
@@ -230,6 +240,8 @@ export interface ServerToClientEvents {
   'player:view': (v: unknown) => void;
   /** Які чати мені зараз доступні */
   'room:access': (a: { read: string[]; write: string[] }) => void;
+  /** Приватні дані адміна кімнати (ручна роздача ролей) — лише йому */
+  'room:admin': (a: { presetRoles: Record<string, string> | null }) => void;
   'room:invite': (p: { from: PublicUser; code: string; gameTitle: string }) => void;
   'friend:request': (r: FriendRequestDto) => void;
   'friend:changed': () => void;

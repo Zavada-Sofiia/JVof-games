@@ -106,6 +106,18 @@ export function createIO(server: HttpServer): IO {
         return roomManager.control(code(), userId, type, typeof seconds === 'number' ? seconds : undefined);
       }),
     );
+    socket.on('admin:set_role', ({ userId: t, role }, ack) =>
+      handle(ack, () => {
+        if (role !== 'player' && role !== 'spectator') throw new RoomError('Некоректна роль');
+        return roomManager.adminSetRole(code(), userId, String(t), role);
+      }),
+    );
+    socket.on('admin:remove_from_game', ({ userId: t }, ack) => handle(ack, () => roomManager.removeFromGame(code(), userId, String(t))));
+    socket.on('admin:mute_all', ({ kind, muted }, ack) => handle(ack, () => roomManager.muteAll(code(), userId, kind === 'cam' ? 'cam' : 'mic', !!muted)));
+    socket.on('admin:clear_chat', (ack) => handle(ack, () => roomManager.clearChat(code(), userId)));
+    socket.on('admin:assign_roles', ({ roles }, ack) =>
+      handle(ack, () => roomManager.assignRoles(code(), userId, roles && typeof roles === 'object' ? (roles as Record<string, string>) : null)),
+    );
     socket.on('game:action', ({ action }, ack) => handle(ack, () => roomManager.gameAction(code(), userId, action)));
 
     // Сигналізація WebRTC: пересилаємо offer/answer/ICE лише між учасниками однієї кімнати

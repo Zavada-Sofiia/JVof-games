@@ -35,9 +35,10 @@ export default function GameDetailPage() {
     const round = Number(e.phase.split('-')[1]) || 0;
     if (e.type === 'night_result') {
       const alibi = (p.visitId as string | null) ?? null;
-      chronicle.push({ kind: 'night', round, killedId: (p.killedId as string) ?? null, alibiId: alibi && alibi !== p.killedId ? alibi : null });
+      chronicle.push({ kind: 'night', round, killedIds: (p.killedIds as string[] | undefined) ?? (p.killedId ? [p.killedId as string] : []), alibiId: alibi && alibi !== p.killedId ? alibi : null });
     }
-    if (e.type === 'vote_result') chronicle.push({ kind: 'vote', round, voteRound: p.voteRound as 1 | 2, votes: p.votes as Record<string, string>, leaders: p.leaders as string[] });
+    if (e.type === 'vote_result')
+      chronicle.push({ kind: 'vote', round, voteRound: p.voteRound as 1 | 2, votes: p.votes as Record<string, string>, leaders: p.leaders as string[], counts: p.counts as Record<string, number>, secret: !!p.secret });
     if (e.type === 'execution') chronicle.push({ kind: 'execution', round, targetId: (p.targetId as string) ?? null, outcome: p.outcome as 'executed' | 'tie' | 'nobody' });
     if (e.type === 'player_left' && e.actorId) chronicle.push({ kind: 'left', round, playerId: e.actorId });
   }
@@ -68,7 +69,7 @@ export default function GameDetailPage() {
     if (p.role === 'local') return `🏠 ${started?.players?.find((x) => x.id === p.user.id)?.role ?? 'Мешканець'}`;
     return `${ROLE_EMOJI[p.role as Role] ?? ''} ${ROLE_INFO[p.role as Role]?.title ?? p.role}`;
   };
-  const winnerTitle = (w: string) => (w === 'spy' ? 'шпигун' : w === 'locals' ? 'мешканці' : (TEAM_TITLE[w as Team] ?? w));
+  const winnerTitle = (w: string) => (w === 'spy' ? 'шпигун' : w === 'locals' ? 'мешканці' : w === 'draw' ? 'нічия' : (TEAM_TITLE[w as Team] ?? w));
 
   const nightDetails = game.events
     .filter((e) => e.type === 'night_result')

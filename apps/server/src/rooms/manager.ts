@@ -20,7 +20,7 @@ import { randomCode } from '../lib/crypto';
 import { badRequest, forbidden, notFound } from '../lib/errors';
 import { getIO, onUserUpdated } from '../realtime/hub';
 import { presence } from '../realtime/presence';
-import { publicUserSelect, toPublicUser } from '../users/dto';
+import { isOwnerEmail, publicUserSelect, toPublicUser } from '../users/dto';
 
 const LOBBY_DISCONNECT_MS = 90_000;
 const GAME_DISCONNECT_MS = 5 * 60_000;
@@ -66,6 +66,10 @@ export class Room {
   emptySince: number | null = Date.now();
   /** Коли кімнату відновили з БД після перезапуску сервера */
   restoredAt: number | null = null;
+  /** Ручна роздача ролей власницею сайту (userId -> роль). Ніколи не потрапляє в спільний стан */
+  presetRoles: Record<string, string> | null = null;
+  /** Права адміна перейшли автоматично (а не передані вручну) — творець кімнати забере їх, коли повернеться */
+  adminAuto = false;
 
   constructor(
     public id: string,
@@ -248,7 +252,10 @@ class RoomManager {
       disconnectedAt: Date.now(),
       dbId: db.id,
     });
-    if (!room.members.has(room.adminId)) room.adminId = userId;
+    if (!room.members.has(room.adminId)) {
+      room.adminId = userId;
+      room.adminAuto = userId !== room.ownerId;
+    }
     // Після перезапуску сервера першим міг зайти хтось інший — власник забирає права, коли повертається
     else if (userId === room.ownerId && room.restoredAt && Date.now() - room.restoredAt < 10 * 60_000 && room.status !== 'playing') {
       room.adminId = userId;
@@ -276,9 +283,17 @@ class RoomManager {
     m.socketId = socketId;
     m.disconnectedAt = null;
     room.emptySince = null;
+    // Творець кімнати повертає собі права, якщо вони перейшли автоматично (напр. він довго налаштовував камеру)
+    if (userId === room.ownerId && room.adminId !== userId && room.adminAuto && !(room.status === 'playing' && room.game?.hostId)) {
+      room.adminId = userId;
+      room.adminAuto = false;
+      room.presetRoles = null;
+      this.log(room, userId, `${m.user.nickname} повернув(ла) права адміна як творець кімнати`, false);
+    }
     io.sockets.sockets.get(socketId)?.join(room.channel);
     presence.setRoom(userId, room.code, room.status === 'playing' && room.isParticipant(userId));
     this.broadcast(room);
+    this.sendAdminData(room);
     const access = this.chatAccess(room, userId);
     return { room, chat: room.chat.filter((c) => access.read.includes(c.channel)) };
   }
@@ -328,6 +343,7 @@ class RoomManager {
     if (!pick) return;
     if (room.status === 'playing' && room.game?.hostId === room.adminId) this.safeDispatch(room, null, { type: '@host_left' });
     room.adminId = pick.user.id;
+    room.adminAuto = true;
     this.log(room, pick.user.id, `Права адміна автоматично перейшли до ${pick.user.nickname}`, false);
   }
 
@@ -484,10 +500,23 @@ class RoomManager {
     }
   }
 
-  async update(code: string, userId: string, patch: { visibility?: RoomVisibility; maxPlayers?: number; settings?: Record<string, unknown> }) {
+  async update(code: string, userId: string, patch: { visibility?: RoomVisibility; maxPlayers?: number; settings?: Record<string, unknown>; gameType?: string }) {
     const { room } = await this.member(code, userId);
     this.requireAdmin(room, userId);
     if (room.status === 'playing') throw new RoomError('Налаштування не можна змінювати під час гри');
+    if (patch.gameType && patch.gameType !== room.module.id) {
+      const module = getGameModule(patch.gameType);
+      if (!module) throw new RoomError('Невідома гра');
+      room.module = module;
+      room.settings = module.normalizeSettings({});
+      room.maxPlayers = Math.min(module.maxPlayers, Math.max(module.minPlayers, room.maxPlayers));
+      room.status = 'lobby';
+      room.game = null;
+      room.presetRoles = null;
+      await prisma.room.update({ where: { id: room.id }, data: { gameType: module.id } });
+      this.log(room, userId, `Гру змінено на «${module.title}»`, false);
+      this.sendAdminData(room);
+    }
     if (patch.maxPlayers !== undefined) {
       const max = Math.min(room.module.maxPlayers, Math.max(room.module.minPlayers, patch.maxPlayers));
       if (max < room.playerCount) throw new RoomError(`Зараз у кімнаті вже ${room.playerCount} гравців`);
@@ -509,7 +538,81 @@ class RoomManager {
     if (!target || !target.socketId) throw new RoomError('Цього учасника зараз немає в кімнаті');
     if (room.status === 'playing' && room.game?.hostId) throw new RoomError('Під час гри з ведучим-людиною права передати не можна');
     room.adminId = targetId;
+    room.adminAuto = false;
+    room.presetRoles = null; // ручна роздача — таємниця попереднього адміна
     this.log(room, userId, `Права адміна передано: ${target.user.nickname}`);
+    this.sendAdminData(room);
+  }
+
+  // ---------- додаткові дії адміна ----------
+
+  /** Приватні дані лише для сокета адміна */
+  private sendAdminData(room: Room) {
+    const admin = room.members.get(room.adminId);
+    if (admin?.socketId) getIO().to(admin.socketId).emit('room:admin', { presetRoles: room.presetRoles });
+  }
+
+  async adminSetRole(code: string, userId: string, targetId: string, role: RoomMemberRole) {
+    const { room } = await this.member(code, userId);
+    this.requireAdmin(room, userId);
+    if (room.status === 'playing') throw new RoomError('Під час гри склад не змінюється');
+    const t = room.members.get(targetId);
+    if (!t) throw new RoomError('Учасника не знайдено');
+    if (t.role === role) return;
+    if (role === 'player' && room.playerCount >= room.maxPlayers) throw new RoomError('Місць для гравців уже немає — збільште максимум гравців');
+    t.role = role;
+    t.ready = false;
+    if (room.presetRoles && role === 'spectator') delete room.presetRoles[targetId];
+    this.log(room, userId, `${t.user.nickname} тепер ${role === 'player' ? 'гравець' : 'глядач'}`);
+    this.sendAdminData(room);
+  }
+
+  async removeFromGame(code: string, userId: string, targetId: string) {
+    const { room } = await this.member(code, userId);
+    this.requireAdmin(room, userId);
+    if (room.status !== 'playing' || !room.game) throw new RoomError('Гра зараз не йде');
+    if (!room.game.participants.has(targetId)) throw new RoomError('Цей учасник не грає в партії');
+    const name = room.members.get(targetId)?.user.nickname ?? 'гравець';
+    room.adminLog.push({ ts: Date.now(), adminId: userId, text: `Виведено з партії: ${name}` });
+    this.dispatch(room, null, room.game.hostId === targetId ? { type: '@host_left' } : { type: '@remove_player', playerId: targetId });
+  }
+
+  async muteAll(code: string, userId: string, kind: 'mic' | 'cam', muted: boolean) {
+    const { room } = await this.member(code, userId);
+    this.requireAdmin(room, userId);
+    for (const m of room.members.values()) {
+      if (m.user.id === userId) continue;
+      if (kind === 'mic') m.adminMutedMic = muted;
+      else m.adminMutedCam = muted;
+    }
+    this.log(room, userId, `${muted ? 'Вимкнено' : 'Повернено'} ${kind === 'mic' ? 'мікрофони' : 'камери'} всім`);
+  }
+
+  async clearChat(code: string, userId: string) {
+    const { room } = await this.member(code, userId);
+    this.requireAdmin(room, userId);
+    room.chat = [];
+    const io = getIO();
+    for (const m of room.members.values()) if (m.socketId) io.to(m.socketId).emit('room:chat_sync', []);
+    this.log(room, userId, 'Чат очищено');
+  }
+
+  /** Ручна роздача ролей — лише власниця сайту (SITE_OWNER_EMAILS) і лише будучи адміном кімнати */
+  async assignRoles(code: string, userId: string, roles: Record<string, string> | null) {
+    const { room } = await this.member(code, userId);
+    this.requireAdmin(room, userId);
+    const me = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+    if (!me || !isOwnerEmail(me.email)) throw new RoomError('Роздавати ролі вручну може лише власниця сайту');
+    if (room.status === 'playing') throw new RoomError('Ролі роздаються до початку партії');
+    if (roles) {
+      const clean: Record<string, string> = {};
+      for (const [id, role] of Object.entries(roles)) {
+        const m = room.members.get(id);
+        if (m && m.role === 'player' && typeof role === 'string' && role) clean[id] = role.slice(0, 32);
+      }
+      room.presetRoles = Object.keys(clean).length ? clean : null;
+    } else room.presetRoles = null;
+    this.sendAdminData(room);
   }
 
   async adminMute(code: string, userId: string, targetId: string, kind: 'mic' | 'cam', muted: boolean) {
@@ -561,8 +664,15 @@ class RoomManager {
       state = room.module.engine.start(
         players.map((m, i) => ({ id: m.user.id, nickname: m.user.nickname, seat: i + 1 })),
         room.settings,
-        { now: Date.now(), random: Math.random, hostId },
+        {
+          now: Date.now(),
+          random: Math.random,
+          hostId,
+          preset: room.presetRoles ? Object.fromEntries(players.map((m) => [m.user.id, room.presetRoles![m.user.id]])) : undefined,
+        },
       );
+      room.presetRoles = null; // роздача одноразова
+      this.sendAdminData(room);
     } catch (e) {
       if (e instanceof GameError) throw new RoomError(e.message);
       throw e;

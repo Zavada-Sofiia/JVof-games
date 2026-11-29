@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { MeDto, PublicUser } from '@jvof/shared';
+import { env } from '../env';
+
+export const isOwnerEmail = (email: string) => env.ownerEmails.includes(email.toLowerCase());
 
 export const NICKNAME_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -30,6 +33,7 @@ export function toMe(
     friendCode: u.friendCode,
     createdAt: u.createdAt.toISOString(),
     nicknameChangeAvailableAt: next > Date.now() ? new Date(next).toISOString() : null,
+    isOwner: isOwnerEmail(u.email),
   };
 }
 

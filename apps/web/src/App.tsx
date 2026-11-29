@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router';
 import { BellIcon, BellOffIcon, MoonIcon, SunIcon } from './components/icons';
+import { InstallApp } from './components/InstallApp';
 import { Avatar, Spinner, Toasts } from './components/ui';
 import { useRealtime } from './lib/realtime';
 import { ForgotPage, LoginPage, RegisterPage, ResetPage } from './pages/AuthPages';
@@ -34,6 +35,7 @@ function Header() {
         </nav>
       )}
       <span className="spacer" />
+      <InstallApp />
       <button
         className={`icon-btn ${sounds ? '' : 'muted-state'}`}
         onClick={toggleSounds}

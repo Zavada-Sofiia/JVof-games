@@ -20,6 +20,7 @@ export const ROLE_TITLES: Record<string, string> = {
   sheriff: 'Шериф',
   doctor: 'Лікар',
   prostitute: 'Повія',
+  maniac: 'Маніяк',
   mafia: 'Мафія',
   don: 'Дон',
   spy: 'Шпигун',

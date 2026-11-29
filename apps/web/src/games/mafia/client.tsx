@@ -14,7 +14,7 @@ import { useCountdown } from '../../lib/useCountdown';
 import { toastError } from '../../store/ui';
 import type { ClientGame, GameProps } from '../types';
 
-export const ROLE_EMOJI: Record<Role, string> = { civilian: '🙂', sheriff: '⭐', doctor: '💉', prostitute: '💋', mafia: '🔫', don: '🎩' };
+export const ROLE_EMOJI: Record<Role, string> = { civilian: '🙂', sheriff: '⭐', doctor: '💉', prostitute: '💋', maniac: '🔪', mafia: '🔫', don: '🎩' };
 
 const pub = (p: GameProps) => p.publicState as MafiaPublicState;
 const viewOf = (p: GameProps) => p.view as MafiaPlayerView | null;
@@ -30,6 +30,7 @@ function Bar(p: GameProps) {
   let sub = p.room.policy.note;
   if (g.phase === 'DAY_DISCUSSION' && g.speakerId) sub = g.speakerTimeUp ? `Час ${p.nick(g.speakerId)} вийшов` : `Говорить ${p.nick(g.speakerId)}`;
   if (g.phase === 'EXECUTION' && g.execution?.speech) sub = `Остання промова: ${p.nick(g.execution.targetId)}`;
+  if (g.phase === 'FREE_TALK') sub = 'Вільна хвилина: говорять усі живі';
   return (
     <div className={`phase-bar ${night ? 'night' : ''}`}>
       <div className="grow">
@@ -100,7 +101,14 @@ function NightActions(p: GameProps) {
 
   return (
     <div className="col">
-      {n.canKill && (
+      {n.canKill && n.maniac && (
+        <div className="card tight col">
+          <h3>🔪 Кого вбити цієї ночі?</h3>
+          <div className="faint">Ви граєте сам. Лікар може врятувати вашу жертву, а повія — заблокувати вас.</div>
+          <Targets ids={alive.filter((x) => x.id !== p.meId).map((x) => x.id)} selected={n.myKill} onPick={(id) => send('kill', id)} nick={p.nick} seat={seat} disabled={busy} />
+        </div>
+      )}
+      {n.canKill && !n.maniac && (
         <div className="card tight col">
           <h3>🔫 Кого вбити цієї ночі?</h3>
           {v.me?.role === 'don' ? <div className="faint">Остаточне рішення за вами як за доном.</div> : <div className="faint">Остаточно обирає дон (якщо він живий).</div>}
@@ -212,8 +220,15 @@ function Chronicle({ entries, nick }: { entries: ChronicleEntry[]; nick: GamePro
 export function chronicleText(e: ChronicleEntry, nick: (id: string | null | undefined) => string): string {
   switch (e.kind) {
     case 'night':
-      return `🌙 Ніч ${e.round}: ${e.killedId ? `загинув(ла) ${nick(e.killedId)}` : 'ніхто не загинув'}${e.alibiId ? ` · алібі в ${nick(e.alibiId)}` : ''}`;
+      return `🌙 Ніч ${e.round}: ${e.killedIds.length ? `загинули: ${e.killedIds.map((id) => nick(id)).join(', ')}` : 'ніхто не загинув'}${e.alibiId ? ` · алібі в ${nick(e.alibiId)}` : ''}`;
     case 'vote': {
+      if (e.secret) {
+        const counts = Object.entries(e.counts ?? {})
+          .filter(([, c]) => c > 0)
+          .map(([id, c]) => `${nick(id)} — ${c}`)
+          .join(', ');
+        return `🗳 День ${e.round}${e.voteRound === 2 ? ' (переголосування)' : ''}, таємно: ${counts || 'голосів немає'}`;
+      }
       const votes = Object.entries(e.votes)
         .map(([who, t]) => `${nick(who)} → ${t === 'skip' ? 'утримався' : nick(t)}`)
         .join(', ');
@@ -233,7 +248,15 @@ function Summary(p: GameProps) {
   return (
     <div className="col">
       <div className={`banner ${g.winner ?? ''}`}>
-        {g.aborted ? 'Партію зупинено' : g.winner === 'mafia' ? '🔫 Перемогла мафія!' : '🎉 Перемогли мирні!'}
+        {g.aborted
+          ? 'Партію зупинено'
+          : g.winner === 'mafia'
+            ? '🔫 Перемогла мафія!'
+            : g.winner === 'maniac'
+              ? '🔪 Переміг маніяк!'
+              : g.winner === 'draw'
+                ? '🤝 Нічия!'
+                : '🎉 Перемогли мирні!'}
       </div>
       <table className="table">
         <tbody>
@@ -323,11 +346,28 @@ function Panel(p: GameProps) {
       {g.phase === 'ROLE_ASSIGN' && <div className="banner">Запам'ятайте свою роль. Скоро настане ніч.</div>}
       {g.phase === 'NIGHT' && <NightActions {...p} />}
       {g.phase === 'DAY_ANNOUNCE' && g.lastNight && (
-        <div className="banner">{g.lastNight.killedId ? `☠️ Цієї ночі загинув(ла) ${p.nick(g.lastNight.killedId)}` : '🌅 Цієї ночі ніхто не загинув'}</div>
+        <div className="banner">
+          {g.lastNight.killedIds.length
+            ? `☠️ Цієї ночі ${g.lastNight.killedIds.length > 1 ? 'загинули' : 'загинув(ла)'} ${g.lastNight.killedIds.map((id) => p.nick(id)).join(' і ')}`
+            : '🌅 Цієї ночі ніхто не загинув'}
+          {g.lastNight.killedIds.map((id) => {
+            const pl = g.players.find((x) => x.id === id);
+            return pl?.role ? (
+              <div key={id} className="faint">
+                {p.nick(id)} — {ROLE_EMOJI[pl.role]} {ROLE_INFO[pl.role].title}
+              </div>
+            ) : pl?.team ? (
+              <div key={id} className="faint">
+                {p.nick(id)} — {pl.team === 'mafia' ? 'мафія' : pl.team === 'maniac' ? 'маніяк' : 'мирний'}
+              </div>
+            ) : null;
+          })}
+        </div>
       )}
       {g.alibiId && (g.phase === 'DAY_ANNOUNCE' || g.phase === 'DAY_DISCUSSION' || g.phase === 'VOTING') && (
         <div className="banner">💋 У {p.nick(g.alibiId)} сьогодні алібі: за нього не голосують</div>
       )}
+      {g.phase === 'FREE_TALK' && <div className="banner">⏱ Вільна хвилина: усі живі говорять вільно. Далі — голосування.</div>}
       {g.phase === 'DAY_DISCUSSION' && (
         <div className="card tight col">
           <h3>Черга промов</h3>
@@ -387,11 +427,12 @@ export const mafiaClient: ClientGame = {
     const pl = g.players.find((x) => x.id === userId);
     if (!pl) return userId === g.hostId ? { badge: '🎙 ведучий' } : { badge: 'глядач' };
     const known: Role | null = pl.role ?? v?.roles?.[userId] ?? v?.teammates.find((t) => t.id === userId)?.role ?? (v?.me?.id === userId ? v.me.role : null);
+    const teamLabel = !known && pl.team ? (pl.team === 'mafia' ? '🔫 мафія' : pl.team === 'maniac' ? '🔪 маніяк' : '🙂 мирний') : undefined;
     return {
       seat: pl.seat,
       dead: !pl.alive,
       turn: g.speakerId === userId,
-      role: known ? `${ROLE_EMOJI[known]} ${ROLE_INFO[known].title}` : undefined,
+      role: known ? `${ROLE_EMOJI[known]} ${ROLE_INFO[known].title}` : teamLabel,
     };
   },
   order(ps, members) {
@@ -404,6 +445,7 @@ export const mafiaClient: ClientGame = {
     const a = prev as MafiaPublicState | null;
     const b = next as MafiaPublicState;
     if (!a || a.phaseKey !== b.phaseKey || a.phase !== b.phase) {
+      if (b.phase === 'FREE_TALK') sounds.yourTurn();
       if (b.phase === 'NIGHT') sounds.night();
       else if (b.phase === 'DAY_ANNOUNCE') sounds.day();
       else if (b.phase === 'VOTING') sounds.vote();
