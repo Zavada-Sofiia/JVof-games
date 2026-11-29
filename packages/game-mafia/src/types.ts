@@ -1,7 +1,9 @@
 import type { GameEventRecord, PhaseTimer } from '@jvof/game-core';
 
-export type Role = 'civilian' | 'sheriff' | 'doctor' | 'prostitute' | 'mafia' | 'don';
-export type Team = 'civilians' | 'mafia';
+export type Role = 'civilian' | 'sheriff' | 'doctor' | 'prostitute' | 'maniac' | 'mafia' | 'don';
+export type Team = 'civilians' | 'mafia' | 'maniac';
+/** Хто переміг: команда або нічия (напр. мафія й маніяк убили одне одного) */
+export type Winner = Team | 'draw';
 
 export const ROLE_INFO: Record<Role, { title: string; team: Team; description: string }> = {
   civilian: { title: 'Мирний', team: 'civilians', description: 'Вдень обговорюєте й голосуєте. Ваша мета — знайти мафію.' },
@@ -16,6 +18,11 @@ export const ROLE_INFO: Record<Role, { title: string; team: Team; description: s
     team: 'civilians',
     description: 'Щоночі йдете до когось у гості: його нічна дія не спрацює (крім перевірки дона), а наступного дня в нього алібі — за нього не голосують.',
   },
+  maniac: {
+    title: 'Маніяк',
+    team: 'maniac',
+    description: 'Граєте сам за себе: щоночі вбиваєте кого завгодно. Перемагаєте, коли лишитесь удвох із кимось. Шериф бачить вас як «не мафію».',
+  },
   mafia: { title: 'Мафія', team: 'mafia', description: 'Щоночі разом із командою обираєте жертву.' },
   don: {
     title: 'Дон',
@@ -24,17 +31,18 @@ export const ROLE_INFO: Record<Role, { title: string; team: Team; description: s
   },
 };
 
-export const TEAM_TITLE: Record<Team, string> = { civilians: 'Мирні', mafia: 'Мафія' };
+export const TEAM_TITLE: Record<Team, string> = { civilians: 'Мирні', mafia: 'Мафія', maniac: 'Маніяк' };
 
-export const ROLE_ORDER: Role[] = ['civilian', 'sheriff', 'doctor', 'prostitute', 'mafia', 'don'];
+export const ROLE_ORDER: Role[] = ['civilian', 'sheriff', 'doctor', 'prostitute', 'maniac', 'mafia', 'don'];
 
-export type Phase = 'ROLE_ASSIGN' | 'NIGHT' | 'DAY_ANNOUNCE' | 'DAY_DISCUSSION' | 'VOTING' | 'EXECUTION' | 'GAME_OVER';
+export type Phase = 'ROLE_ASSIGN' | 'NIGHT' | 'DAY_ANNOUNCE' | 'DAY_DISCUSSION' | 'FREE_TALK' | 'VOTING' | 'EXECUTION' | 'GAME_OVER';
 
 export const PHASE_TITLE: Record<Phase, string> = {
   ROLE_ASSIGN: 'Роздача ролей',
   NIGHT: 'Ніч',
   DAY_ANNOUNCE: 'Ранок',
   DAY_DISCUSSION: 'Обговорення',
+  FREE_TALK: 'Вільна хвилина',
   VOTING: 'Голосування',
   EXECUTION: 'Вирок',
   GAME_OVER: 'Кінець гри',
@@ -55,6 +63,14 @@ export interface MafiaSettings {
   sheriff: boolean;
   doctor: boolean;
   prostitute: boolean;
+  maniac: boolean;
+  /** Що відкривається, коли гравець вибуває */
+  revealOnDeath: 'hidden' | 'team' | 'full';
+  /** Таємне голосування: видно лише підсумок */
+  secretVoting: boolean;
+  /** Вільна хвилина після черги промов */
+  freeMinute: boolean;
+  freeMinuteSeconds: number;
   deadVideo: boolean;
   allowSpectators: boolean;
 }
@@ -77,11 +93,13 @@ export interface NightState {
   doctorHeal: string | null;
   /** До кого пішла Повія (його нічна дія блокується, вдень у нього алібі) */
   visit: string | null;
+  /** Кого обрав маніяк */
+  maniacKill: string | null;
 }
 
 export type ChronicleEntry =
-  | { kind: 'night'; round: number; killedId: string | null; alibiId?: string | null }
-  | { kind: 'vote'; round: number; voteRound: 1 | 2; votes: Record<string, string>; leaders: string[] }
+  | { kind: 'night'; round: number; killedIds: string[]; alibiId?: string | null }
+  | { kind: 'vote'; round: number; voteRound: 1 | 2; votes: Record<string, string>; leaders: string[]; counts?: Record<string, number>; secret?: boolean }
   | { kind: 'execution'; round: number; targetId: string | null; outcome: 'executed' | 'tie' | 'nobody' }
   | { kind: 'left'; round: number; playerId: string };
 
@@ -109,13 +127,13 @@ export interface MafiaState {
   lastVisitTarget: string | null;
   /** Алібі на денне голосування */
   alibi: { round: number; playerId: string } | null;
-  lastNight: { round: number; killedId: string | null } | null;
+  lastNight: { round: number; killedIds: string[] } | null;
   discussion: { order: string[]; index: number; timeUp: boolean };
   voting: { round: 1 | 2; candidates: string[]; votes: Record<string, string> };
   execution: { targetId: string | null; outcome: 'executed' | 'tie' | 'nobody'; speech: boolean } | null;
   checks: CheckRecord[];
   chronicle: ChronicleEntry[];
-  winner: Team | null;
+  winner: Winner | null;
   aborted: boolean;
   /** Лічильник «моментів» гри для звукових сигналів */
   step: number;
@@ -136,8 +154,10 @@ export interface MafiaPublicPlayer {
   nickname: string;
   seat: number;
   alive: boolean;
-  /** Відкривається лише в кінці гри */
+  /** Відкривається в кінці гри (або одразу після смерті, якщо так налаштовано) */
   role: Role | null;
+  /** Команда вибулого, якщо розкриття «лише команда» */
+  team: Team | null;
 }
 
 export interface MafiaPublicState {
@@ -156,11 +176,11 @@ export interface MafiaPublicState {
   order: string[];
   orderIndex: number;
   voting: { round: 1 | 2; candidates: string[]; votedIds: string[] } | null;
-  lastNight: { round: number; killedId: string | null } | null;
+  lastNight: { round: number; killedIds: string[] } | null;
   /** У кого сьогодні алібі (за нього не голосують) */
   alibiId: string | null;
   execution: { targetId: string | null; outcome: 'executed' | 'tie' | 'nobody'; speech: boolean } | null;
-  winner: Team | null;
+  winner: Winner | null;
   aborted: boolean;
   chronicle: ChronicleEntry[];
   settings: MafiaSettings;
@@ -175,6 +195,8 @@ export interface MafiaPlayerView {
   checks: CheckRecord[];
   night: {
     canKill: boolean;
+    /** Я маніяк і вбиваю сам */
+    maniac: boolean;
     check: 'sheriff' | 'don' | null;
     canHeal: boolean;
     cannotHealSelf: boolean;

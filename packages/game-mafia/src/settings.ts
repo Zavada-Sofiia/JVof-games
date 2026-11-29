@@ -55,7 +55,28 @@ export const mafiaSettingsSchema: SettingsField[] = [
     default: false,
     hint: 'Додаткова роль мирних (від 6 гравців): вночі блокує дію гравця, вдень у нього алібі на голосуванні',
   },
-  { key: 'deadVideo', label: 'Камери вибулих видно', type: 'boolean', default: true },
+  {
+    key: 'maniac',
+    label: 'Маніяк',
+    type: 'boolean',
+    default: false,
+    hint: 'Додаткова роль (від 7 гравців): грає сам за себе й щоночі вбиває',
+  },
+  {
+    key: 'revealOnDeath',
+    label: 'Роль загиблого',
+    type: 'select',
+    default: 'hidden',
+    options: [
+      { value: 'hidden', label: 'Не розкривати' },
+      { value: 'team', label: 'Лише команду (мафія / мирний)' },
+      { value: 'full', label: 'Розкривати роль повністю' },
+    ],
+  },
+  { key: 'secretVoting', label: 'Таємне голосування', type: 'boolean', default: false, hint: 'Видно лише скільки голосів, а не хто за кого' },
+  { key: 'freeMinute', label: 'Вільна хвилина', type: 'boolean', default: false, hint: 'Після черги промов усі живі говорять вільно' },
+  { key: 'freeMinuteSeconds', label: 'Тривалість вільної хвилини', type: 'number', default: 60, min: 30, max: 180, step: 10, unit: 'с' },
+  { key: 'deadVideo', label: 'Камери вибулих видно', type: 'boolean', default: false, hint: 'За замовчуванням камера вбитого вимикається одразу' },
   { key: 'allowSpectators', label: 'Друзі можуть дивитися як глядачі', type: 'boolean', default: true },
 ];
 
@@ -74,6 +95,7 @@ export function defaultRoleCounts(n: number): Record<Role, number> {
     sheriff,
     doctor,
     prostitute: 0,
+    maniac: 0,
     civilian: n - mafiaTotal - sheriff - doctor,
   };
 }
@@ -88,6 +110,10 @@ export function computeRoleCounts(n: number, s: MafiaSettings): Record<Role, num
       counts.prostitute = 1;
       counts.civilian--;
     }
+    if (s.maniac && n >= 7 && counts.civilian > 0) {
+      counts.maniac = 1;
+      counts.civilian--;
+    }
     return counts;
   }
   const mafiaTotal = s.mafiaCount;
@@ -98,9 +124,10 @@ export function computeRoleCounts(n: number, s: MafiaSettings): Record<Role, num
     sheriff: s.sheriff ? 1 : 0,
     doctor: s.doctor ? 1 : 0,
     prostitute: s.prostitute ? 1 : 0,
+    maniac: s.maniac ? 1 : 0,
     civilian: 0,
   };
-  counts.civilian = n - mafiaTotal - counts.sheriff - counts.doctor - counts.prostitute;
+  counts.civilian = n - mafiaTotal - counts.sheriff - counts.doctor - counts.prostitute - counts.maniac;
   if (counts.mafia < 0) throw new GameError('Мафії має бути щонайменше стільки ж, скільки донів');
   if (counts.civilian < 0) throw new GameError('Ролей більше, ніж гравців');
   if (mafiaTotal * 2 >= n) throw new GameError('Забагато мафії: мирних має бути більше');

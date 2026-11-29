@@ -37,6 +37,10 @@ export function getMafiaAudioPolicy(s: MafiaState): AudioPolicy {
       note = s.discussion.timeUp ? 'Час промови вийшов' : 'Обговорення: говорить той, чия черга';
       break;
     }
+    case 'FREE_TALK':
+      speakers = s.players.filter((p) => p.alive).map((p) => p.id);
+      note = 'Вільна хвилина: говорять усі живі';
+      break;
     case 'VOTING':
       note = 'Голосування: мікрофони вимкнені';
       break;
@@ -55,7 +59,14 @@ export function getMafiaAudioPolicy(s: MafiaState): AudioPolicy {
   const see: Record<string, string[]> = {};
   const visible = over
     ? participants
-    : participants.filter((id) => id === host || s.settings.deadVideo || s.players.find((p) => p.id === id)?.alive);
+    : participants.filter(
+        (id) =>
+          id === host ||
+          s.settings.deadVideo ||
+          s.players.find((p) => p.id === id)?.alive ||
+          // страченого видно під час його останньої промови
+          (s.phase === 'EXECUTION' && s.execution?.speech && s.execution.targetId === id),
+      );
 
   for (const p of participants) {
     if (night) {

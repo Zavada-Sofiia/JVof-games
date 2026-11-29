@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { GameError, seededRandom, type EngineContext } from '@jvof/game-core';
 import { policyHears, policySees } from '@jvof/shared';
-import { computeRoleCounts, defaultRoleCounts, mafiaEngine as E, normalizeMafiaSettings, type MafiaState, type Role } from './index';
+import { computeRoleCounts, computeWinner, defaultRoleCounts, mafiaEngine as E, normalizeMafiaSettings, type MafiaState, type Role } from './index';
 
 const ids = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'];
 // Фіксований розклад ролей для тестів: p1 дон, p2 мафія, p3 шериф, p4 лікар, решта мирні
@@ -40,10 +40,10 @@ function skipDiscussion(s: MafiaState): MafiaState {
 
 describe('склад ролей', () => {
   it('для 8 гравців: 4 мирних, шериф, лікар, мафія, дон', () => {
-    expect(defaultRoleCounts(8)).toEqual({ civilian: 4, sheriff: 1, doctor: 1, prostitute: 0, mafia: 1, don: 1 });
+    expect(defaultRoleCounts(8)).toEqual({ civilian: 4, sheriff: 1, doctor: 1, prostitute: 0, maniac: 0, mafia: 1, don: 1 });
   });
   it('для 5 гравців одна мафія', () => {
-    expect(defaultRoleCounts(5)).toEqual({ civilian: 2, sheriff: 1, doctor: 1, prostitute: 0, mafia: 1, don: 0 });
+    expect(defaultRoleCounts(5)).toEqual({ civilian: 2, sheriff: 1, doctor: 1, prostitute: 0, maniac: 0, mafia: 1, don: 0 });
   });
   it('роздає рівно стільки ролей, скільки гравців, і кожному свою', () => {
     const players = ids.map((id, i) => ({ id, nickname: id, seat: i + 1 }));
@@ -66,7 +66,7 @@ describe('перебіг партії', () => {
     expect(s.phase).toBe('NIGHT'); // знайомча ніч не закінчується достроково
     s = timeout(s);
     expect(s.phase).toBe('DAY_ANNOUNCE');
-    expect(pub(s).lastNight).toEqual({ round: 1, killedId: null });
+    expect(pub(s).lastNight).toEqual({ round: 1, killedIds: [] });
     expect(s.players.every((p) => p.alive)).toBe(true);
     const sheriffView = E.getPlayerView(s, 'p3')!;
     expect(sheriffView.checks).toEqual([expect.objectContaining({ targetId: 'p2', result: true })]);
@@ -91,7 +91,7 @@ describe('перебіг партії', () => {
     s = act(s, 'p3', { type: 'night', kind: 'check', target: 'p6' });
     s = act(s, 'p4', { type: 'night', kind: 'heal', target: 'p5' });
     expect(s.phase).toBe('DAY_ANNOUNCE'); // усі зробили вибір — ніч закінчилась одразу
-    expect(pub(s).lastNight).toEqual({ round: 2, killedId: null });
+    expect(pub(s).lastNight).toEqual({ round: 2, killedIds: [] });
 
     s = skipDiscussion(timeout(s));
     s = voteAll(s, (v) => (v === 'p2' ? 'p3' : 'p2'));
@@ -126,7 +126,7 @@ describe('перебіг партії', () => {
     s = act(s, 'p2', { type: 'night', kind: 'kill', target: 'p6' });
     s = act(s, 'p1', { type: 'night', kind: 'kill', target: 'p7' });
     s = timeout(s);
-    expect(pub(s).lastNight?.killedId).toBe('p7');
+    expect(pub(s).lastNight?.killedIds).toEqual(['p7']);
   });
 
   it('мафія не може обрати когось зі своїх', () => {
@@ -141,7 +141,7 @@ describe('перебіг партії', () => {
     s = act(s, 'p3', { type: 'night', kind: 'check', target: 'p8' });
     s = act(s, 'p1', { type: 'night', kind: 'check', target: 'p8' });
     expect(s.phase).toBe('DAY_ANNOUNCE');
-    expect(pub(s).lastNight?.killedId).toBeNull(); // врятував себе
+    expect(pub(s).lastNight?.killedIds).toEqual([]); // врятував себе
     s = skipDiscussion(timeout(s));
     s = voteAll(s, () => 'skip');
     expect(pub(s).execution?.outcome).toBe('nobody');
@@ -317,7 +317,7 @@ describe('Повія', () => {
     s = act(s, 'p2', { type: 'night', kind: 'kill', target: 'p7' });
     s = act(s, 'p5', { type: 'night', kind: 'visit', target: 'p1' });
     s = timeout(s);
-    expect(pub(s).lastNight?.killedId).toBe('p7');
+    expect(pub(s).lastNight?.killedIds).toEqual(['p7']);
   });
 
   it('блокує лікаря: його лікування не спрацьовує', () => {
@@ -326,7 +326,7 @@ describe('Повія', () => {
     s = act(s, 'p4', { type: 'night', kind: 'heal', target: 'p6' });
     s = act(s, 'p5', { type: 'night', kind: 'visit', target: 'p4' });
     s = timeout(s);
-    expect(pub(s).lastNight?.killedId).toBe('p6');
+    expect(pub(s).lastNight?.killedIds).toEqual(['p6']);
   });
 
   it('не захищає від нічного вбивства', () => {
@@ -334,7 +334,7 @@ describe('Повія', () => {
     s = act(s, 'p1', { type: 'night', kind: 'kill', target: 'p6' });
     s = act(s, 'p5', { type: 'night', kind: 'visit', target: 'p6' });
     s = timeout(s);
-    expect(pub(s).lastNight?.killedId).toBe('p6');
+    expect(pub(s).lastNight?.killedIds).toEqual(['p6']);
     expect(pub(s).alibiId).toBeNull(); // мертвому алібі ні до чого
   });
 
@@ -373,5 +373,103 @@ describe('Повія', () => {
     expect(s.phase).toBe('NIGHT');
     s = act(s, 'p5', { type: 'night', kind: 'visit', target: 'p8' });
     expect(s.phase).toBe('DAY_ANNOUNCE');
+  });
+});
+
+describe('нові правила', () => {
+  // p1 дон, p2 мафія, p3 шериф, p4 лікар, p5 маніяк, p6–p8 мирні
+  const withManiac = (settings: Record<string, unknown> = {}) => {
+    const s = setup({ maniac: true, firstNightKill: true, ...settings });
+    s.players[4].role = 'maniac';
+    return s;
+  };
+
+  it('маніяк з’являється за галочкою від 7 гравців', () => {
+    expect(computeRoleCounts(8, normalizeMafiaSettings({ maniac: true }))).toMatchObject({ maniac: 1, civilian: 3 });
+    expect(computeRoleCounts(6, normalizeMafiaSettings({ maniac: true })).maniac).toBe(0);
+  });
+
+  it('маніяк і мафія вбивають окремо — уночі можуть загинути двоє', () => {
+    let s = timeout(withManiac());
+    s = act(s, 'p1', { type: 'night', kind: 'kill', target: 'p6' });
+    s = act(s, 'p5', { type: 'night', kind: 'kill', target: 'p7' });
+    s = timeout(s);
+    expect(pub(s).lastNight?.killedIds.sort()).toEqual(['p6', 'p7']);
+  });
+
+  it('лікар рятує від маніяка, шериф бачить маніяка як «не мафію»', () => {
+    let s = timeout(withManiac());
+    s = act(s, 'p5', { type: 'night', kind: 'kill', target: 'p7' });
+    s = act(s, 'p4', { type: 'night', kind: 'heal', target: 'p7' });
+    s = act(s, 'p3', { type: 'night', kind: 'check', target: 'p5' });
+    s = timeout(s);
+    expect(pub(s).lastNight?.killedIds).toEqual([]);
+    expect(E.getPlayerView(s, 'p3')!.checks[0]).toMatchObject({ targetId: 'p5', result: false });
+  });
+
+  it('мирні не перемагають, поки живий маніяк; маніяк перемагає вдвох', () => {
+    const s = withManiac();
+    s.players.forEach((p) => (p.alive = ['p5', 'p6', 'p7'].includes(p.id)));
+    expect(computeWinner(s)).toBeNull();
+    s.players.find((p) => p.id === 'p7')!.alive = false;
+    expect(computeWinner(s)).toBe('maniac');
+  });
+
+  it('мафія й маніяк сам на сам — нічия', () => {
+    const s = withManiac();
+    s.players.forEach((p) => (p.alive = ['p1', 'p5'].includes(p.id)));
+    expect(computeWinner(s)).toBe('draw');
+  });
+
+  it('роль загиблого: приховано / лише команда / повністю', () => {
+    for (const [mode, role, team] of [
+      ['hidden', null, null],
+      ['team', null, 'mafia'],
+      ['full', 'don', 'mafia'],
+    ] as const) {
+      let s = timeout(setup({ revealOnDeath: mode }));
+      s = E.handleAction(s, null, { type: '@remove_player', playerId: 'p1' }, ctx());
+      const p1 = pub(s).players.find((p) => p.id === 'p1')!;
+      expect([mode, p1.role, p1.team]).toEqual([mode, role, team]);
+    }
+  });
+
+  it('таємне голосування: у хроніці лише підсумок', () => {
+    let s = skipDiscussion(timeout(timeout(timeout(setup({ secretVoting: true })))));
+    s = voteAll(s, (v) => (v === 'p8' ? 'p7' : 'p8'));
+    const vote = s.chronicle.find((c) => c.kind === 'vote')!;
+    expect(vote).toMatchObject({ votes: {}, secret: true });
+    expect((vote as { counts: Record<string, number> }).counts.p8).toBe(7);
+  });
+
+  it('вільна хвилина: після промов усі живі говорять, потім голосування', () => {
+    let s = skipDiscussion(timeout(timeout(timeout(setup({ freeMinute: true })))));
+    expect(s.phase).toBe('FREE_TALK');
+    expect(E.getAudioPolicy(s).speakers).toHaveLength(8);
+    s = timeout(s);
+    expect(s.phase).toBe('VOTING');
+  });
+
+  it('камеру вбитого видно не буде (за замовчуванням), але під час останньої промови — так', () => {
+    let s = timeout(setup({ firstNightKill: true }));
+    s = act(s, 'p1', { type: 'night', kind: 'kill', target: 'p6' });
+    s = timeout(s);
+    expect(policySees(E.getAudioPolicy(s), 'p7', 'p6')).toBe(false);
+    s = skipDiscussion(timeout(s));
+    s = voteAll(s, (v) => (v === 'p8' ? 'p7' : 'p8'));
+    expect(policySees(E.getAudioPolicy(s), 'p7', 'p8')).toBe(true); // остання промова
+    s = act(s, 'p8', { type: 'end_speech' });
+    s = timeout(s);
+    expect(policySees(E.getAudioPolicy(s), 'p7', 'p8')).toBe(false);
+  });
+
+  it('ручна роздача ролей має пріоритет і перевіряється', () => {
+    const players = ids.map((id, i) => ({ id, nickname: id, seat: i + 1 }));
+    const preset = { p1: 'civilian', p2: 'civilian', p3: 'mafia', p4: 'don', p5: 'sheriff', p6: 'doctor', p7: 'civilian', p8: 'civilian' };
+    const s = E.start(players, {}, { ...ctx(), hostId: null, preset });
+    expect(s.players.find((p) => p.id === 'p4')!.role).toBe('don');
+    expect(s.roleCounts).toMatchObject({ mafia: 1, don: 1, civilian: 4 });
+    expect(() => E.start(players, {}, { ...ctx(), hostId: null, preset: { ...preset, p8: undefined } })).toThrow(/не всім/);
+    expect(() => E.start(players, {}, { ...ctx(), hostId: null, preset: { ...preset, p1: 'mafia', p2: 'mafia', p7: 'mafia' } })).toThrow(/забагато/);
   });
 });

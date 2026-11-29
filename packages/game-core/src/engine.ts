@@ -72,7 +72,8 @@ export class GameError extends Error {
  * Мережі, бази й таймерів тут немає, тож рушій можна протестувати без браузера.
  */
 export interface GameEngine<State = unknown, PublicState = unknown, View = unknown> {
-  start(players: Player[], config: unknown, ctx: EngineContext & { hostId: string | null }): State;
+  /** preset — ролі, роздані вручну (userId -> роль); рушій сам вирішує, чи їх підтримує */
+  start(players: Player[], config: unknown, ctx: EngineContext & { hostId: string | null; preset?: unknown }): State;
   /** actorId = null для службових дій (ControlAction). Кидає GameError, якщо дія недоступна. */
   handleAction(state: State, actorId: string | null, action: unknown, ctx: EngineContext): State;
   getPublicState(state: State, now: number): PublicState;

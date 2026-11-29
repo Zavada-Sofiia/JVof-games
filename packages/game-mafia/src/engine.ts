@@ -33,6 +33,7 @@ import {
   type Phase,
   type Role,
   type Team,
+  type Winner,
 } from './types';
 
 const ROLE_ASSIGN_MS = 12_000;
@@ -42,7 +43,7 @@ const EXECUTION_NO_SPEECH_MS = 6_000;
 const sec = (s: number) => s * 1000;
 export const teamOf = (r: Role): Team => ROLE_INFO[r].team;
 const isMafia = (p: MafiaPlayer) => teamOf(p.role) === 'mafia';
-const emptyNight = (): NightState => ({ mafiaVotes: {}, sheriffCheck: null, donCheck: null, doctorHeal: null, visit: null });
+const emptyNight = (): NightState => ({ mafiaVotes: {}, sheriffCheck: null, donCheck: null, doctorHeal: null, visit: null, maniacKill: null });
 
 // ---------- допоміжне ----------
 
@@ -71,12 +72,16 @@ function phaseKey(s: MafiaState): string {
 
 const killAllowed = (s: MafiaState) => s.round > 1 || s.settings.firstNightKill;
 
-export function computeWinner(s: MafiaState): Team | null {
+export function computeWinner(s: MafiaState): Winner | null {
   const living = alive(s);
+  if (living.length === 0) return 'draw';
   const mafia = living.filter(isMafia).length;
-  const civ = living.length - mafia;
-  if (mafia === 0) return 'civilians';
-  if (mafia >= civ) return 'mafia';
+  const maniac = living.some((p) => p.role === 'maniac') ? 1 : 0;
+  const civ = living.length - mafia - maniac;
+  if (mafia === 0 && maniac === 0) return 'civilians';
+  if (maniac === 1 && mafia === 0 && living.length <= 2) return 'maniac';
+  if (maniac === 1 && mafia >= 1 && civ === 0 && mafia === 1) return 'draw'; // мафія й маніяк сам на сам
+  if (maniac === 0 && mafia >= civ) return 'mafia';
   return null;
 }
 
@@ -105,7 +110,7 @@ function enterVoting(s: MafiaState, ctx: EngineContext, round: 1 | 2, candidates
   enter(s, 'VOTING', ctx, sec(s.settings.votingSeconds));
 }
 
-function finish(s: MafiaState, ctx: EngineContext, winner: Team | null) {
+function finish(s: MafiaState, ctx: EngineContext, winner: Winner | null) {
   s.winner = winner;
   s.phase = 'GAME_OVER';
   s.timer = noTimer();
@@ -126,7 +131,7 @@ function alibiToday(s: MafiaState): string | null {
   return s.alibi && s.alibi.round === s.round && player(s, s.alibi.playerId)?.alive ? s.alibi.playerId : null;
 }
 
-function resolveNight(s: MafiaState, ctx: EngineContext): string | null {
+function resolveNight(s: MafiaState, ctx: EngineContext): string[] {
   // Повія: до кого пішла, той цієї ночі не діє
   const prostitute = aliveWithRole(s, 'prostitute');
   const visit = prostitute ? s.night.visit : null;
@@ -159,24 +164,31 @@ function resolveNight(s: MafiaState, ctx: EngineContext): string | null {
     s.checks.push({ by: 'don', actorId: don.id, round: s.round, targetId: t.id, result: t.role === 'sheriff' });
   }
 
-  const saved = target !== null && target === heal;
-  const killed = target !== null && !saved ? target : null;
-  if (killed) kill(s, killed);
+  // Маніяк вбиває окремо від мафії (якщо його не заблокувала Повія)
+  const maniac = aliveWithRole(s, 'maniac');
+  const maniacTarget = killAllowed(s) && maniac && !blocked(maniac.id) ? s.night.maniacKill : null;
+
+  const targets = [...new Set([target, maniacTarget].filter((t): t is string => !!t))];
+  const killedIds = targets.filter((t) => t !== heal);
+  const saved = targets.length > killedIds.length;
+  for (const id of killedIds) kill(s, id);
 
   s.lastVisitTarget = visit;
   s.alibi = visit ? { round: s.round, playerId: visit } : null;
   const alibiId = visit && player(s, visit)?.alive ? visit : null;
 
-  log(s, ctx, 'night_result', null, { targetId: target, healId: heal, killedId: killed, saved, visitId: visit });
-  s.lastNight = { round: s.round, killedId: killed };
-  s.chronicle.push({ kind: 'night', round: s.round, killedId: killed, alibiId });
-  return killed;
+  log(s, ctx, 'night_result', null, { targetId: target, maniacTargetId: maniacTarget, healId: heal, killedIds, killedId: killedIds[0] ?? null, saved, visitId: visit });
+  s.lastNight = { round: s.round, killedIds };
+  s.chronicle.push({ kind: 'night', round: s.round, killedIds, alibiId });
+  return killedIds;
 }
 
 function resolveVoting(s: MafiaState, ctx: EngineContext) {
   const { leaders, counts, skips } = tallyVotes(s.voting.votes, s.voting.candidates);
-  log(s, ctx, 'vote_result', null, { voteRound: s.voting.round, votes: s.voting.votes, counts, skips, leaders });
-  s.chronicle.push({ kind: 'vote', round: s.round, voteRound: s.voting.round, votes: { ...s.voting.votes }, leaders });
+  const secret = s.settings.secretVoting;
+  // таємне голосування: зберігаємо лише підсумок, а не хто за кого
+  log(s, ctx, 'vote_result', null, { voteRound: s.voting.round, votes: secret ? {} : s.voting.votes, counts, skips, leaders, secret });
+  s.chronicle.push({ kind: 'vote', round: s.round, voteRound: s.voting.round, votes: secret ? {} : { ...s.voting.votes }, leaders, counts, secret });
 
   if (leaders.length > 1 && s.voting.round === 1) {
     enterVoting(s, ctx, 2, leaders);
@@ -215,6 +227,9 @@ function advance(s: MafiaState, ctx: EngineContext) {
     case 'DAY_DISCUSSION':
       nextSpeaker(s, ctx);
       return;
+    case 'FREE_TALK':
+      startFirstVote(s, ctx);
+      return;
     case 'VOTING':
       resolveVoting(s, ctx);
       return;
@@ -237,20 +252,25 @@ function nextSpeaker(s: MafiaState, ctx: EngineContext) {
   let i = d.index + 1;
   while (i < d.order.length && !player(s, d.order[i])?.alive) i++;
   if (i >= d.order.length) {
-    const alibi = alibiToday(s);
-    enterVoting(
-      s,
-      ctx,
-      1,
-      alive(s)
-        .map((p) => p.id)
-        .filter((id) => id !== alibi),
-    );
+    if (s.settings.freeMinute) enter(s, 'FREE_TALK', ctx, sec(s.settings.freeMinuteSeconds));
+    else startFirstVote(s, ctx);
     return;
   }
   s.discussion = { ...d, index: i, timeUp: false };
   s.timer = startTimer(ctx.now, sec(s.settings.speechSeconds));
   s.step++;
+}
+
+function startFirstVote(s: MafiaState, ctx: EngineContext) {
+  const alibi = alibiToday(s);
+  enterVoting(
+    s,
+    ctx,
+    1,
+    alive(s)
+      .map((p) => p.id)
+      .filter((id) => id !== alibi),
+  );
 }
 
 function nightComplete(s: MafiaState): boolean {
@@ -262,7 +282,8 @@ function nightComplete(s: MafiaState): boolean {
   const donDone = !don || s.night.donCheck !== null;
   const doctorDone = !aliveWithRole(s, 'doctor') || s.night.doctorHeal !== null;
   const visitDone = !aliveWithRole(s, 'prostitute') || s.night.visit !== null;
-  return killDone && sheriffDone && donDone && doctorDone && visitDone;
+  const maniacDone = !aliveWithRole(s, 'maniac') || s.night.maniacKill !== null;
+  return killDone && sheriffDone && donDone && doctorDone && visitDone && maniacDone;
 }
 
 const votingComplete = (s: MafiaState) => alive(s).every((p) => s.voting.votes[p.id] !== undefined);
@@ -374,7 +395,11 @@ function handleNight(s: MafiaState, me: MafiaPlayer, a: Extract<MafiaAction, { t
   const target = player(s, a.target);
   if (!target || !target.alive) throw new GameError('Цей гравець уже вибув');
 
-  if (a.kind === 'kill') {
+  if (a.kind === 'kill' && me.role === 'maniac') {
+    if (!killAllowed(s)) throw new GameError('Перша ніч знайомча: ніхто не вбиває');
+    if (target.id === me.id) throw new GameError('Себе вбивати не можна');
+    s.night.maniacKill = target.id;
+  } else if (a.kind === 'kill') {
     if (!isMafia(me)) throw new GameError('Вбивати може лише мафія');
     if (!killAllowed(s)) throw new GameError('Перша ніч знайомча: мафія нікого не вбиває');
     if (isMafia(target)) throw new GameError('Не можна обрати когось зі своєї команди');
@@ -408,17 +433,47 @@ function handleNight(s: MafiaState, me: MafiaPlayer, a: Extract<MafiaAction, { t
   if (s.hostMode === 'auto' && nightComplete(s)) advance(s, ctx);
 }
 
+// ---------- ручна роздача ролей ----------
+
+function countRoles(roles: Role[]): Record<Role, number> {
+  const counts = Object.fromEntries(ROLE_ORDER.map((r) => [r, 0])) as Record<Role, number>;
+  for (const r of roles) counts[r]++;
+  return counts;
+}
+
+/** Перевіряє ручну роздачу: кожному гравцю роль, мафія є, гра не виграна з першої секунди */
+export function validPreset(players: Player[], preset: unknown): Record<string, Role> | null {
+  if (!preset || typeof preset !== 'object') return null;
+  const p = preset as Record<string, unknown>;
+  const roles = players.map((pl) => p[pl.id]);
+  if (roles.some((r) => typeof r !== 'string' || !(ROLE_ORDER as string[]).includes(r as string))) {
+    throw new GameError('Ручна роздача: не всім гравцям за столом призначено роль');
+  }
+  const counts = countRoles(roles as Role[]);
+  for (const r of ['sheriff', 'doctor', 'prostitute', 'maniac', 'don'] as Role[]) {
+    if (counts[r] > 1) throw new GameError(`Ручна роздача: роль «${ROLE_INFO[r].title}» може бути лише в одного гравця`);
+  }
+  const mafia = counts.mafia + counts.don;
+  if (mafia === 0) throw new GameError('Ручна роздача: потрібна хоча б одна мафія');
+  if (mafia * 2 >= players.length) throw new GameError('Ручна роздача: забагато мафії — мирних має бути більше');
+  return Object.fromEntries(players.map((pl, i) => [pl.id, roles[i] as Role]));
+}
+
 // ---------- рушій ----------
 
 export const mafiaEngine: GameEngine<MafiaState, MafiaPublicState, MafiaPlayerView> = {
   start(players: Player[], config: unknown, ctx) {
     const settings = normalizeMafiaSettings((config ?? {}) as Record<string, unknown>);
-    const roleCounts = computeRoleCounts(players.length, settings);
-    const roles = shuffle(
-      ROLE_ORDER.flatMap((r) => Array<Role>(roleCounts[r]).fill(r)),
-      ctx.random,
-    );
     const seated = [...players].sort((a, b) => a.seat - b.seat);
+    // Ролі, роздані власницею сайту вручну, мають пріоритет над випадковою роздачею
+    const preset = validPreset(seated, ctx.preset);
+    const roleCounts = preset ? countRoles(seated.map((p) => preset[p.id])) : computeRoleCounts(players.length, settings);
+    const roles = preset
+      ? seated.map((p) => preset[p.id])
+      : shuffle(
+          ROLE_ORDER.flatMap((r) => Array<Role>(roleCounts[r]).fill(r)),
+          ctx.random,
+        );
     const s: MafiaState = {
       settings,
       hostId: settings.hostMode === 'human' ? ctx.hostId : null,
@@ -481,7 +536,11 @@ export const mafiaEngine: GameEngine<MafiaState, MafiaPublicState, MafiaPlayerVi
       paused: isPaused(s.timer),
       endsAt: s.timer.endsAt,
       remainingMs: remainingMs(s.timer, now),
-      players: s.players.map((p) => ({ id: p.id, nickname: p.nickname, seat: p.seat, alive: p.alive, role: over ? p.role : null })),
+      players: s.players.map((p) => {
+        const reveal = over || (!p.alive && s.settings.revealOnDeath === 'full');
+        const revealTeam = over || (!p.alive && s.settings.revealOnDeath !== 'hidden');
+        return { id: p.id, nickname: p.nickname, seat: p.seat, alive: p.alive, role: reveal ? p.role : null, team: revealTeam ? teamOf(p.role) : null };
+      }),
       roleCounts: s.roleCounts,
       speakerId,
       speakerTimeUp: s.phase === 'DAY_DISCUSSION' && s.discussion.timeUp,
@@ -522,11 +581,12 @@ export const mafiaEngine: GameEngine<MafiaState, MafiaPublicState, MafiaPlayerVi
     const night =
       s.phase === 'NIGHT' && me.alive
         ? {
-            canKill: mafia && killAllowed(s),
+            canKill: (mafia || me.role === 'maniac') && killAllowed(s),
+            maniac: me.role === 'maniac',
             check: me.role === 'sheriff' ? ('sheriff' as const) : me.role === 'don' ? ('don' as const) : null,
             canHeal: me.role === 'doctor' && killAllowed(s),
             cannotHealSelf: me.role === 'doctor' && (!s.settings.doctorSelfHeal || s.lastSelfHealRound === s.round - 1),
-            myKill: s.night.mafiaVotes[me.id] ?? null,
+            myKill: me.role === 'maniac' ? s.night.maniacKill : (s.night.mafiaVotes[me.id] ?? null),
             myCheck: me.role === 'sheriff' ? s.night.sheriffCheck : me.role === 'don' ? s.night.donCheck : null,
             myHeal: me.role === 'doctor' ? s.night.doctorHeal : null,
             canVisit: me.role === 'prostitute',
