@@ -9,6 +9,8 @@ import {
   type MafiaPublicState,
   type Role,
 } from '@jvof/game-mafia';
+import type { ClientToServerEvents } from '@jvof/shared';
+import { emitAck } from '../../lib/socket';
 import { sounds } from '../../lib/sounds';
 import { useCountdown } from '../../lib/useCountdown';
 import { toastError } from '../../store/ui';
@@ -31,6 +33,9 @@ function Bar(p: GameProps) {
   if (g.phase === 'DAY_DISCUSSION' && g.speakerId) sub = g.speakerTimeUp ? `Час ${p.nick(g.speakerId)} вийшов` : `Говорить ${p.nick(g.speakerId)}`;
   if (g.phase === 'EXECUTION' && g.execution?.speech) sub = `Остання промова: ${p.nick(g.execution.targetId)}`;
   if (g.phase === 'FREE_TALK') sub = 'Вільна хвилина: говорять усі живі';
+  if (g.phase === 'DEFENSE' && g.speakerId) sub = `${g.defense?.kind === 'tie' ? 'Промова при нічиї' : 'Виправдовується'}: ${p.nick(g.speakerId)}`;
+  if (g.phase === 'VOTING' && g.voting?.currentId) sub = `Голосуємо за ${p.nick(g.voting.currentId)}`;
+  if (g.phase === 'TIE_VOTE') sub = 'Знову нічия: виганяємо всіх кандидатів?';
   return (
     <div className={`phase-bar ${night ? 'night' : ''}`}>
       <div className="grow">
@@ -79,6 +84,12 @@ function Targets({ ids, selected, onPick, nick, seat, disabled }: { ids: string[
   );
 }
 
+const SHOT_HINT: Record<MafiaPublicState['settings']['shotRule'], string> = {
+  don: 'Остаточно обирає дон (якщо він живий).',
+  majority: 'Гине той, кого обрала більшість мафії; при нічиї вирішує дон.',
+  unanimous: 'Один постріл без права змінити. Влучання — лише якщо вся мафія обрала одну ціль.',
+};
+
 function NightActions(p: GameProps) {
   const g = pub(p);
   const v = viewOf(p);
@@ -111,8 +122,16 @@ function NightActions(p: GameProps) {
       {n.canKill && !n.maniac && (
         <div className="card tight col">
           <h3>🔫 Кого вбити цієї ночі?</h3>
-          {v.me?.role === 'don' ? <div className="faint">Остаточне рішення за вами як за доном.</div> : <div className="faint">Остаточно обирає дон (якщо він живий).</div>}
-          <Targets ids={alive.filter((x) => !mates.has(x.id)).map((x) => x.id)} selected={n.myKill} onPick={(id) => send('kill', id)} nick={p.nick} seat={seat} disabled={busy} />
+          <div className="faint">{SHOT_HINT[g.settings.shotRule]}</div>
+          <Targets
+            ids={alive.filter((x) => !mates.has(x.id)).map((x) => x.id)}
+            selected={n.myKill}
+            onPick={(id) => send('kill', id)}
+            nick={p.nick}
+            seat={seat}
+            disabled={busy || n.shotLocked}
+          />
+          {n.shotLocked && <div className="faint">Постріл зроблено. Що обрали інші, дізнаєтесь уранці.</div>}
           {Object.keys(n.teamVotes).length > 0 && (
             <div className="faint">
               Вибір команди: {Object.entries(n.teamVotes).map(([who, t]) => `${p.nick(who)} → ${p.nick(t)}`).join('; ')}
@@ -166,11 +185,232 @@ function NightActions(p: GameProps) {
   );
 }
 
+function useSend(p: GameProps) {
+  const [busy, setBusy] = useState(false);
+  const send = async (action: unknown) => {
+    setBusy(true);
+    try {
+      await p.act(action);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, send };
+}
+
+/** Покрокове голосування: кандидати по черзі, кожен відповідає «За» або «Жду» */
+function SeqVoting(p: GameProps) {
+  const g = pub(p);
+  const v = viewOf(p);
+  const { busy, send } = useSend(p);
+  const vt = g.voting!;
+  const cur = vt.currentId;
+  const last = vt.candidates[vt.candidates.length - 1];
+  const myVote = v?.myVote ?? null;
+  const living = g.players.filter((x) => x.alive).length;
+  return (
+    <div className="card tight col">
+      <h3>{vt.round === 2 ? '⚖️ Переголосування' : '🗳 Голосування'}: «За» чи «Жду»</h3>
+      <div className="seq-list">
+        {vt.candidates.map((id, i) => {
+          const idx = vt.candidates.indexOf(cur ?? '');
+          const state = id === cur ? 'current' : i < idx ? 'done' : 'next';
+          return (
+            <div key={id} className={`seq-item ${state}`}>
+              <b>{g.players.find((x) => x.id === id)?.seat}</b> {p.nick(id)}
+              {vt.counts && <span className="badge">{vt.counts[id] ?? 0}</span>}
+              {myVote === id && <span className="badge accent">мій голос</span>}
+            </div>
+          );
+        })}
+      </div>
+      {myVote ? (
+        <div className="faint">Ваш голос зафіксовано: {p.nick(myVote)}.</div>
+      ) : !v?.me?.alive ? (
+        <div className="faint">Ви не голосуєте.</div>
+      ) : v.canSeqVote && cur ? (
+        <div className="row">
+          <button className="btn primary grow" disabled={busy || cur === p.meId} onClick={() => send({ type: 'vote', target: cur })}>
+            ✋ За {p.nick(cur)}
+          </button>
+          <button className="btn grow" disabled={busy} onClick={() => send({ type: 'wait' })}>
+            ⏳ Жду
+          </button>
+        </div>
+      ) : (
+        <div className="faint">Чекаємо на інших…</div>
+      )}
+      <div className="faint">
+        Відповіли: {vt.votedIds.length} з {living}. Невикористані голоси автоматично дістаються останньому кандидату ({p.nick(last)}).
+      </div>
+    </div>
+  );
+}
+
+function TieVote(p: GameProps) {
+  const g = pub(p);
+  const v = viewOf(p);
+  const { busy, send } = useSend(p);
+  if (!g.tieVote) return null;
+  const mine = v?.myTieVote ?? null;
+  return (
+    <div className="card tight col">
+      <h3>⚖️ Знову нічия. Вигнати всіх?</h3>
+      <div>Кандидати: {g.tieVote.candidates.map((id) => p.nick(id)).join(', ')}</div>
+      <div className="faint">Усі кандидати підуть, якщо «так» скаже більшість живих гравців.</div>
+      {v?.me?.alive ? (
+        <div className="row">
+          <button className={`btn grow ${mine === true ? 'selected' : ''}`} disabled={busy} onClick={() => send({ type: 'tie_vote', yes: true })}>
+            👍 Так, вигнати всіх
+          </button>
+          <button className={`btn grow ${mine === false ? 'selected' : ''}`} disabled={busy} onClick={() => send({ type: 'tie_vote', yes: false })}>
+            👎 Ні, лишити
+          </button>
+        </div>
+      ) : (
+        <div className="faint">Ви не голосуєте.</div>
+      )}
+      <div className="faint">
+        Проголосували: {g.tieVote.votedIds.length} з {g.players.filter((x) => x.alive).length}
+      </div>
+    </div>
+  );
+}
+
+/** Висування кандидата під час своєї промови */
+function Nominate(p: GameProps) {
+  const g = pub(p);
+  const v = viewOf(p);
+  const { busy, send } = useSend(p);
+  const seat = (id: string) => g.players.find((x) => x.id === id)?.seat ?? 0;
+  const mine = v?.myNomination ?? null;
+  const taken = new Set(g.nominations.order.filter((id) => id !== mine));
+  const ids = g.players
+    .filter((x) => x.alive && !taken.has(x.id) && x.id !== g.alibiId && (g.settings.selfNomination || x.id !== p.meId))
+    .map((x) => x.id);
+  return (
+    <div className="card tight col">
+      <h3>👉 Кого висуваєте?</h3>
+      <div className="faint">Можна змінити, поки триває ваша промова. Висувати не обов’язково.</div>
+      <Targets ids={ids} selected={mine} onPick={(id) => send({ type: 'nominate', target: id })} nick={p.nick} seat={seat} disabled={busy} />
+      {mine && (
+        <button className="btn sm" disabled={busy} onClick={() => send({ type: 'nominate', target: null })}>
+          Відкликати висування
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Candidates(p: GameProps) {
+  const g = pub(p);
+  const n = g.nominations;
+  if (!g.settings.nominations) return null;
+  const byOf = (id: string) => Object.entries(n.by).find(([k, t]) => t === id && !k.startsWith('host:'))?.[0];
+  return (
+    <div className="card tight col">
+      <h3>🎯 Кандидати{n.order.length ? ` (${n.order.length})` : ''}</h3>
+      {n.order.length === 0 ? (
+        <div className="faint">Поки нікого не висунули.</div>
+      ) : (
+        n.order.map((id) => {
+          const by = byOf(id);
+          return (
+            <div key={id}>
+              <b>{p.nick(id)}</b> <span className="faint">{by ? `висунув(ла) ${p.nick(by)}` : 'додав ведучий'}</span>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
+/** Суддівство для адміна кімнати: фоли й кандидати */
+function Judge(p: GameProps) {
+  const g = pub(p);
+  const [busy, setBusy] = useState(false);
+  if (!p.isAdmin || g.phase === 'GAME_OVER') return null;
+  const judge = async (payload: Parameters<ClientToServerEvents['admin:judge']>[0]) => {
+    setBusy(true);
+    try {
+      await emitAck('admin:judge', payload);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const canEditCandidates = g.settings.nominations && (g.phase === 'DAY_DISCUSSION' || g.phase === 'FREE_TALK');
+  const limit = g.settings.foulLimit;
+  const over = g.players.filter((x) => x.alive && (g.fouls[x.id] ?? 0) >= limit);
+  if (!g.settings.fouls && !canEditCandidates) return null;
+  return (
+    <details className="card tight" open={over.length > 0}>
+      <summary style={{ cursor: 'pointer', fontWeight: 700 }}>⚖️ Суддівство{g.settings.fouls ? ' · фоли' : ''}</summary>
+      {over.map((x) => (
+        <div key={x.id} className="banner" style={{ marginTop: '0.5rem' }}>
+          ⚠️ У {p.nick(x.id)} {g.fouls[x.id]} фоли (межа {limit}). Вирішіть, чи виводити гравця з-за столу.
+          <button
+            className="btn sm danger"
+            style={{ marginLeft: '0.5rem' }}
+            disabled={busy}
+            onClick={() => emitAck('admin:remove_from_game', { userId: x.id }).catch(toastError)}
+          >
+            🚪 Вивести
+          </button>
+        </div>
+      ))}
+      <div className="col" style={{ marginTop: '0.5rem', gap: '0.35rem' }}>
+        {g.players
+          .filter((x) => x.alive)
+          .map((x) => {
+            const f = g.fouls[x.id] ?? 0;
+            const nominated = g.nominations.order.includes(x.id);
+            return (
+              <div key={x.id} className="row" style={{ gap: '0.4rem' }}>
+                <span className="grow ellipsis" title={p.nick(x.id)}>
+                  <b>{x.seat}</b> {p.nick(x.id)}
+                </span>
+                {g.settings.fouls && (
+                  <>
+                    <span className={`badge ${f >= limit ? 'warn' : ''}`} title="Фоли">
+                      ⚠️ {f}/{limit}
+                    </span>
+                    <button className="btn sm" disabled={busy || f === 0} onClick={() => judge({ kind: 'foul', userId: x.id, delta: -1 })} aria-label="Зняти фол">
+                      −
+                    </button>
+                    <button className="btn sm" disabled={busy} onClick={() => judge({ kind: 'foul', userId: x.id, delta: 1 })} aria-label="Дати фол">
+                      +
+                    </button>
+                  </>
+                )}
+                {canEditCandidates && (
+                  <button
+                    className={`btn sm ${nominated ? 'selected' : ''}`}
+                    disabled={busy}
+                    title={nominated ? 'Прибрати з кандидатів' : 'Додати в кандидати'}
+                    onClick={() => judge({ kind: 'candidate', userId: x.id, add: !nominated })}
+                  >
+                    {nominated ? '🎯' : '+🎯'}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+      </div>
+    </details>
+  );
+}
+
 function Voting(p: GameProps) {
   const g = pub(p);
   const v = viewOf(p);
   const [busy, setBusy] = useState(false);
   if (!g.voting) return null;
+  if (g.voting.mode === 'sequential') return <SeqVoting {...p} />;
   const seat = (id: string) => g.players.find((x) => x.id === id)?.seat ?? 0;
   const canVote = !!v?.me?.alive;
   const vote = async (target: string) => {
@@ -234,8 +474,16 @@ export function chronicleText(e: ChronicleEntry, nick: (id: string | null | unde
         .join(', ');
       return `🗳 День ${e.round}${e.voteRound === 2 ? ' (переголосування)' : ''}: ${votes || 'ніхто не голосував'}`;
     }
-    case 'execution':
-      return `⚖️ День ${e.round}: ${e.outcome === 'executed' ? `страчено ${nick(e.targetId)}` : e.outcome === 'tie' ? 'знову нічия — ніхто не страчений' : 'ніхто не страчений'}`;
+    case 'execution': {
+      const ids = e.targetIds?.length ? e.targetIds : e.targetId ? [e.targetId] : [];
+      return `⚖️ День ${e.round}: ${e.outcome === 'executed' ? `${ids.length > 1 ? 'вигнано' : 'страчено'} ${ids.map((id) => nick(id)).join(', ')}` : e.outcome === 'tie' ? 'нічия — ніхто не страчений' : 'ніхто не страчений'}`;
+    }
+    case 'nominations':
+      return `🎯 День ${e.round}: ${e.candidates.length ? `кандидати — ${e.candidates.map((id) => nick(id)).join(', ')}` : 'нікого не висунули'}`;
+    case 'tie_vote':
+      return `⚖️ День ${e.round}: «вигнати всіх?» — так ${e.yes}, ні ${e.no}${e.expelled ? '' : ' · лишаються'}`;
+    case 'foul':
+      return `⚠️ Фол: ${nick(e.playerId)} (${e.total})`;
     case 'left':
       return `🚪 ${nick(e.playerId)} покинув(ла) гру`;
   }
@@ -292,7 +540,11 @@ function HostPanel(p: GameProps) {
     <div className="card tight col">
       <h3>🎙 Панель ведучого</h3>
       <button className="btn primary" onClick={() => p.control('next').catch(toastError)}>
-        {g.phase === 'DAY_DISCUSSION' ? 'Наступний промовець ▶' : 'Наступна фаза ▶'}
+        {g.phase === 'DAY_DISCUSSION' || g.phase === 'DEFENSE'
+          ? 'Наступний промовець ▶'
+          : g.phase === 'VOTING' && g.voting?.mode === 'sequential'
+            ? 'Наступний кандидат ▶'
+            : 'Наступна фаза ▶'}
       </button>
       <table className="table">
         <tbody>
@@ -315,7 +567,11 @@ function HostPanel(p: GameProps) {
           {has('don') && <div>Дон перевіряє: {night.donCheck ? p.nick(night.donCheck) : '—'}</div>}
           {has('doctor') && <div>Лікар рятує: {night.doctorHeal ? p.nick(night.doctorHeal) : '—'}</div>}
           {has('prostitute') && <div>Повія йде до: {night.visit ? p.nick(night.visit) : '—'}</div>}
+          {has('maniac') && <div>Маніяк: {night.maniacKill ? p.nick(night.maniacKill) : '—'}</div>}
         </div>
+      )}
+      {v.hostVotes && Object.keys(v.hostVotes).length > 0 && (
+        <div className="faint">Голоси: {Object.entries(v.hostVotes).map(([a, t]) => `${p.nick(a)} → ${t === 'skip' ? 'утримався' : p.nick(t)}`).join('; ')}</div>
       )}
     </div>
   );
@@ -325,7 +581,20 @@ function Panel(p: GameProps) {
   const g = pub(p);
   const v = viewOf(p);
   const [ending, setEnding] = useState(false);
-  const isSpeaker = (g.phase === 'DAY_DISCUSSION' && g.speakerId === p.meId) || (g.phase === 'EXECUTION' && g.execution?.speech && g.execution.targetId === p.meId);
+  const isSpeaker =
+    ((g.phase === 'DAY_DISCUSSION' || g.phase === 'DEFENSE') && g.speakerId === p.meId) ||
+    (g.phase === 'EXECUTION' && g.execution?.speech && g.execution.targetId === p.meId);
+  const [confirming, setConfirming] = useState(false);
+  const confirmRole = async () => {
+    setConfirming(true);
+    try {
+      await p.act({ type: 'confirm_role' });
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setConfirming(false);
+    }
+  };
   const endSpeech = async () => {
     setEnding(true);
     try {
@@ -343,7 +612,20 @@ function Panel(p: GameProps) {
       {!v?.me && v?.kind !== 'host' && g.phase !== 'GAME_OVER' && <div className="banner">👀 Ви дивитесь як глядач</div>}
       <HostPanel {...p} />
 
-      {g.phase === 'ROLE_ASSIGN' && <div className="banner">Запам'ятайте свою роль. Скоро настане ніч.</div>}
+      {g.phase === 'ROLE_ASSIGN' && (
+        <div className="card tight col">
+          <div>Запам'ятайте свою роль. Ніч настане, щойно всі підтвердять.</div>
+          {v?.me && !v.roleConfirmed && (
+            <button className="btn primary lg" disabled={confirming} onClick={confirmRole}>
+              ✅ Роль запам'ятав(ла)
+            </button>
+          )}
+          {v?.roleConfirmed && v.me && <div className="faint">Готово, чекаємо на інших.</div>}
+          <div className="faint">
+            Підтвердили: {g.confirmedIds.length} з {g.players.length}
+          </div>
+        </div>
+      )}
       {g.phase === 'NIGHT' && <NightActions {...p} />}
       {g.phase === 'DAY_ANNOUNCE' && g.lastNight && (
         <div className="banner">
@@ -367,6 +649,11 @@ function Panel(p: GameProps) {
       {g.alibiId && (g.phase === 'DAY_ANNOUNCE' || g.phase === 'DAY_DISCUSSION' || g.phase === 'VOTING') && (
         <div className="banner">💋 У {p.nick(g.alibiId)} сьогодні алібі: за нього не голосують</div>
       )}
+      {isSpeaker && (
+        <button className="btn primary lg" onClick={endSpeech} disabled={ending}>
+          Завершити промову
+        </button>
+      )}
       {g.phase === 'FREE_TALK' && <div className="banner">⏱ Вільна хвилина: усі живі говорять вільно. Далі — голосування.</div>}
       {g.phase === 'DAY_DISCUSSION' && (
         <div className="card tight col">
@@ -380,18 +667,35 @@ function Panel(p: GameProps) {
           </ol>
         </div>
       )}
-      {g.phase === 'VOTING' && <Voting {...p} />}
-      {g.phase === 'EXECUTION' && g.execution && (
-        <div className="banner">
-          {g.execution.outcome === 'executed' ? `⚖️ Місто стратило ${p.nick(g.execution.targetId)}` : g.execution.outcome === 'tie' ? '⚖️ Знову нічия — ніхто не страчений' : '⚖️ Сьогодні ніхто не страчений'}
+      {g.phase === 'DAY_DISCUSSION' && v?.canNominate && <Nominate {...p} />}
+      {(g.phase === 'DAY_DISCUSSION' || g.phase === 'FREE_TALK') && <Candidates {...p} />}
+      {g.phase === 'DEFENSE' && g.defense && (
+        <div className="card tight col">
+          <h3>{g.defense.kind === 'tie' ? '⚖️ Нічия: по 30 секунд кожному' : '🛡 Виправдання кандидатів'}</h3>
+          <ol style={{ margin: 0, paddingLeft: '1.3rem' }}>
+            {g.defense.queue.map((id, i) => (
+              <li key={id} style={{ fontWeight: i === g.defense!.index ? 800 : 400, opacity: i < g.defense!.index ? 0.5 : 1 }}>
+                {p.nick(id)} {i === g.defense!.index && '🎤'}
+              </li>
+            ))}
+          </ol>
         </div>
       )}
-      {isSpeaker && (
-        <button className="btn primary lg" onClick={endSpeech} disabled={ending}>
-          Завершити промову
-        </button>
+      {g.phase === 'VOTING' && <Voting {...p} />}
+      {g.phase === 'TIE_VOTE' && <TieVote {...p} />}
+      {g.phase === 'EXECUTION' && g.execution && (
+        <div className="banner">
+          {g.execution.outcome === 'executed'
+            ? g.execution.targetIds.length > 1
+              ? `⚖️ Місто вигнало ${g.execution.targetIds.map((id) => p.nick(id)).join(', ')}`
+              : `⚖️ Місто стратило ${p.nick(g.execution.targetId)}`
+            : g.execution.outcome === 'tie'
+              ? '⚖️ Нічия — ніхто не страчений'
+              : '⚖️ Сьогодні ніхто не страчений'}
+        </div>
       )}
       {g.phase === 'GAME_OVER' && <Summary {...p} />}
+      <Judge {...p} />
 
       {v?.checks && v.checks.length > 0 && v.me && (
         <div className="card tight col">
@@ -428,11 +732,18 @@ export const mafiaClient: ClientGame = {
     if (!pl) return userId === g.hostId ? { badge: '🎙 ведучий' } : { badge: 'глядач' };
     const known: Role | null = pl.role ?? v?.roles?.[userId] ?? v?.teammates.find((t) => t.id === userId)?.role ?? (v?.me?.id === userId ? v.me.role : null);
     const teamLabel = !known && pl.team ? (pl.team === 'mafia' ? '🔫 мафія' : pl.team === 'maniac' ? '🔪 маніяк' : '🙂 мирний') : undefined;
+    const fouls = g.fouls?.[userId] ?? 0;
+    const tags = [
+      g.nominations?.order.includes(userId) && pl.alive && g.phase !== 'NIGHT' ? '🎯 кандидат' : '',
+      fouls > 0 ? `⚠️ ${fouls}` : '',
+      g.phase === 'ROLE_ASSIGN' && g.confirmedIds?.includes(userId) ? '✅' : '',
+    ].filter(Boolean);
     return {
       seat: pl.seat,
       dead: !pl.alive,
       turn: g.speakerId === userId,
       role: known ? `${ROLE_EMOJI[known]} ${ROLE_INFO[known].title}` : teamLabel,
+      badge: tags.length ? tags.join(' · ') : undefined,
     };
   },
   order(ps, members) {
@@ -446,6 +757,7 @@ export const mafiaClient: ClientGame = {
     const b = next as MafiaPublicState;
     if (!a || a.phaseKey !== b.phaseKey || a.phase !== b.phase) {
       if (b.phase === 'FREE_TALK') sounds.yourTurn();
+      if (b.phase === 'TIE_VOTE') sounds.vote();
       if (b.phase === 'NIGHT') sounds.night();
       else if (b.phase === 'DAY_ANNOUNCE') sounds.day();
       else if (b.phase === 'VOTING') sounds.vote();

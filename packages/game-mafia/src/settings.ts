@@ -76,6 +76,43 @@ export const mafiaSettingsSchema: SettingsField[] = [
   { key: 'secretVoting', label: 'Таємне голосування', type: 'boolean', default: false, hint: 'Видно лише скільки голосів, а не хто за кого' },
   { key: 'freeMinute', label: 'Вільна хвилина', type: 'boolean', default: false, hint: 'Після черги промов усі живі говорять вільно' },
   { key: 'freeMinuteSeconds', label: 'Тривалість вільної хвилини', type: 'number', default: 60, min: 30, max: 180, step: 10, unit: 'с' },
+  { key: 'nominations', label: 'Висування кандидатів', type: 'boolean', default: true, hint: 'Голосують лише за висунутих під час промов' },
+  { key: 'selfNomination', label: 'Самовисування', type: 'boolean', default: false },
+  { key: 'defenseSeconds', label: 'Виправдання кандидата', type: 'number', default: 30, min: 0, max: 90, step: 5, unit: 'с', hint: '0 — без виправдань' },
+  {
+    key: 'votingMode',
+    label: 'Тип голосування',
+    type: 'select',
+    default: 'sequential',
+    options: [
+      { value: 'sequential', label: 'Покрокове: «За / Жду» по кандидатах' },
+      { value: 'simple', label: 'Звичайне: кожен обирає кандидата' },
+    ],
+  },
+  {
+    key: 'tieRule',
+    label: 'Нічия',
+    type: 'select',
+    default: 'nobody',
+    options: [
+      { value: 'nobody', label: 'Ніхто не йде' },
+      { value: 'revote', label: 'Переголосування між лідерами' },
+      { value: 'sport', label: 'Спортивна: промови, переголосування, «вигнати всіх?»' },
+    ],
+  },
+  {
+    key: 'shotRule',
+    label: 'Постріл мафії',
+    type: 'select',
+    default: 'majority',
+    options: [
+      { value: 'majority', label: 'Більшість мафії, нічию вирішує дон' },
+      { value: 'don', label: 'Остаточно вирішує дон' },
+      { value: 'unanimous', label: 'Одноголосно (спортивний «обхід»)' },
+    ],
+  },
+  { key: 'fouls', label: 'Фоли', type: 'boolean', default: true },
+  { key: 'foulLimit', label: 'Межа фолів', type: 'number', default: 4, min: 2, max: 6 },
   { key: 'deadVideo', label: 'Камери вибулих видно', type: 'boolean', default: false, hint: 'За замовчуванням камера вбитого вимикається одразу' },
   { key: 'allowSpectators', label: 'Друзі можуть дивитися як глядачі', type: 'boolean', default: true },
 ];

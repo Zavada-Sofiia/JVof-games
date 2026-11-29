@@ -577,6 +577,21 @@ class RoomManager {
     this.dispatch(room, null, room.game.hostId === targetId ? { type: '@host_left' } : { type: '@remove_player', playerId: targetId });
   }
 
+  /** Суддівські дії адміна в партії (фоли, кандидати) */
+  async judge(code: string, userId: string, action: Extract<ControlAction, { type: '@foul' | '@candidate' }>) {
+    const { room } = await this.member(code, userId);
+    this.requireAdmin(room, userId);
+    if (room.status !== 'playing' || !room.game) throw new RoomError('Гра зараз не йде');
+    if (!room.game.participants.has(action.playerId)) throw new RoomError('Цей учасник не грає в партії');
+    const name = room.members.get(action.playerId)?.user.nickname ?? 'гравець';
+    const text =
+      action.type === '@foul'
+        ? `${action.delta > 0 ? 'Фол' : 'Знято фол'}: ${name}`
+        : `${action.add ? 'Додано кандидата' : 'Прибрано кандидата'}: ${name}`;
+    this.dispatch(room, null, action);
+    room.adminLog.push({ ts: Date.now(), adminId: userId, text });
+  }
+
   async muteAll(code: string, userId: string, kind: 'mic' | 'cam', muted: boolean) {
     const { room } = await this.member(code, userId);
     this.requireAdmin(room, userId);

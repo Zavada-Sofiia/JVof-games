@@ -23,7 +23,19 @@ const PRESETS: { id: string; icon: string; title: string; hint: string; settings
     icon: '🏙',
     title: 'Міська',
     hint: 'Додаткові ролі й гнучкі правила',
-    settings: { rolesMode: 'auto', prostitute: true, maniac: false, freeMinute: true, firstNightKill: false, revealOnDeath: 'hidden', lastSpeech: true },
+    settings: {
+      rolesMode: 'auto',
+      prostitute: true,
+      maniac: false,
+      freeMinute: true,
+      firstNightKill: false,
+      revealOnDeath: 'hidden',
+      lastSpeech: true,
+      nominations: true,
+      votingMode: 'sequential',
+      tieRule: 'nobody',
+      shotRule: 'majority',
+    },
   },
   {
     id: 'sport',
@@ -44,6 +56,14 @@ const PRESETS: { id: string; icon: string; title: string; hint: string; settings
       secretVoting: false,
       lastSpeech: true,
       speechSeconds: 60,
+      nominations: true,
+      selfNomination: false,
+      defenseSeconds: 30,
+      votingMode: 'sequential',
+      tieRule: 'sport',
+      shotRule: 'unanimous',
+      fouls: true,
+      foulLimit: 4,
     },
   },
 ];
@@ -170,6 +190,59 @@ function MafiaSetup({ state, presetRoles, setS }: { state: RoomStateDto; presetR
           <SettingRow icon="🗳" title="Голосування" hint="Час на голос">
             <Stepper label="Голосування" value={s.votingSeconds} min={10} max={120} step={5} unit="с" onChange={(v) => setS({ votingSeconds: v })} />
           </SettingRow>
+          <SettingRow icon="🎯" title="Висування кандидатів" hint="Голосують лише за висунутих під час промов">
+            <Toggle label="Висування кандидатів" checked={s.nominations} onChange={(v) => setS({ nominations: v })} />
+          </SettingRow>
+          {s.nominations && (
+            <>
+              <SettingRow icon="🙋" title="Самовисування">
+                <Toggle label="Самовисування" checked={s.selfNomination} onChange={(v) => setS({ selfNomination: v })} />
+              </SettingRow>
+              <SettingRow icon="🛡" title="Виправдання" hint="Час кожному кандидату; 0 — без виправдань">
+                <Stepper label="Виправдання" value={s.defenseSeconds} min={0} max={90} step={5} unit="с" onChange={(v) => setS({ defenseSeconds: v })} />
+              </SettingRow>
+            </>
+          )}
+          <SettingRow icon="✋" title="Тип голосування" hint={s.votingMode === 'sequential' ? 'По кандидатах: «За» або «Жду»' : 'Кожен одразу обирає кандидата'}>
+            <Segmented
+              options={[
+                { value: 'sequential', label: 'За / Жду' },
+                { value: 'simple', label: 'Звичайне' },
+              ]}
+              value={s.votingMode}
+              onChange={(v) => setS({ votingMode: v })}
+            />
+          </SettingRow>
+          <SettingRow
+            icon="⚖️"
+            title="Нічия"
+            hint={{ nobody: 'Ніхто не покидає місто', revote: 'Переголосування між лідерами', sport: 'По 30 с промови → переголосування → «вигнати всіх?»' }[s.tieRule]}
+          >
+            <select className="input compact" value={s.tieRule} onChange={(e) => setS({ tieRule: e.target.value })}>
+              <option value="nobody">Ніхто не йде</option>
+              <option value="revote">Переголосування</option>
+              <option value="sport">Спортивна</option>
+            </select>
+          </SettingRow>
+          <SettingRow
+            icon="🔫"
+            title="Постріл мафії"
+            hint={{ majority: 'Більшість мафії, нічию вирішує дон', don: 'Остаточно обирає дон', unanimous: 'Влучання, лише якщо всі обрали одну ціль' }[s.shotRule]}
+          >
+            <select className="input compact" value={s.shotRule} onChange={(e) => setS({ shotRule: e.target.value })}>
+              <option value="majority">Більшістю</option>
+              <option value="don">Дон</option>
+              <option value="unanimous">Одноголосно</option>
+            </select>
+          </SettingRow>
+          <SettingRow icon="⚠️" title="Фоли" hint="Адмін ставить фоли; на межі вирішує, чи виводити">
+            <Toggle label="Фоли" checked={s.fouls} onChange={(v) => setS({ fouls: v })} />
+          </SettingRow>
+          {s.fouls && (
+            <SettingRow icon="🔢" title="Межа фолів">
+              <Stepper label="Межа фолів" value={s.foulLimit} min={2} max={6} onChange={(v) => setS({ foulLimit: v })} />
+            </SettingRow>
+          )}
           <SettingRow icon="⏱" title="Вільна хвилина" hint="Після промов усі говорять вільно">
             <Toggle label="Вільна хвилина" checked={s.freeMinute} onChange={(v) => setS({ freeMinute: v })} />
           </SettingRow>

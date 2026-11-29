@@ -114,6 +114,13 @@ export function createIO(server: HttpServer): IO {
     );
     socket.on('admin:remove_from_game', ({ userId: t }, ack) => handle(ack, () => roomManager.removeFromGame(code(), userId, String(t))));
     socket.on('admin:mute_all', ({ kind, muted }, ack) => handle(ack, () => roomManager.muteAll(code(), userId, kind === 'cam' ? 'cam' : 'mic', !!muted)));
+    socket.on('admin:judge', (p, ack) =>
+      handle(ack, () => {
+        if (p?.kind === 'foul') return roomManager.judge(code(), userId, { type: '@foul', playerId: String(p.userId), delta: p.delta === -1 ? -1 : 1 });
+        if (p?.kind === 'candidate') return roomManager.judge(code(), userId, { type: '@candidate', playerId: String(p.userId), add: !!p.add });
+        throw new RoomError('Невідома дія');
+      }),
+    );
     socket.on('admin:clear_chat', (ack) => handle(ack, () => roomManager.clearChat(code(), userId)));
     socket.on('admin:assign_roles', ({ roles }, ack) =>
       handle(ack, () => roomManager.assignRoles(code(), userId, roles && typeof roles === 'object' ? (roles as Record<string, string>) : null)),

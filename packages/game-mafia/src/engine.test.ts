@@ -10,10 +10,13 @@ const ROLES: Role[] = ['don', 'mafia', 'sheriff', 'doctor', 'civilian', 'civilia
 let clock = 1_000_000;
 const ctx = (): EngineContext => ({ now: clock, random: seededRandom(42) });
 
+/** Класичні правила (без висування, звичайне голосування) — на них написані базові тести */
+const CLASSIC = { nominations: false, votingMode: 'simple', tieRule: 'revote', shotRule: 'don' };
+
 function setup(settings: Record<string, unknown> = {}, n = 8, hostId: string | null = null): MafiaState {
   clock = 1_000_000;
   const players = ids.slice(0, n).map((id, i) => ({ id, nickname: id.toUpperCase(), seat: i + 1 }));
-  const s = E.start(players, settings, { ...ctx(), hostId });
+  const s = E.start(players, { ...CLASSIC, ...settings }, { ...ctx(), hostId });
   s.players.forEach((p, i) => (p.role = ROLES[i] ?? 'civilian'));
   return s;
 }
@@ -471,5 +474,157 @@ describe('нові правила', () => {
     expect(s.roleCounts).toMatchObject({ mafia: 1, don: 1, civilian: 4 });
     expect(() => E.start(players, {}, { ...ctx(), hostId: null, preset: { ...preset, p8: undefined } })).toThrow(/не всім/);
     expect(() => E.start(players, {}, { ...ctx(), hostId: null, preset: { ...preset, p1: 'mafia', p2: 'mafia', p7: 'mafia' } })).toThrow(/забагато/);
+  });
+});
+
+describe('висування, виправдання, покрокове голосування', () => {
+  const MODERN = { nominations: true, votingMode: 'sequential', defenseSeconds: 30, tieRule: 'nobody' };
+  /** До першого дня (ніч 1 знайомча) */
+  const toDay = (settings: Record<string, unknown> = {}) => timeout(timeout(timeout(setup({ ...MODERN, ...settings }))));
+  const speaker = (s: MafiaState) => pub(s).speakerId!;
+
+  it('висувати можна лише під час своєї промови, не вибулого й не вже висунутого', () => {
+    let s = toDay();
+    expect(s.phase).toBe('DAY_DISCUSSION');
+    const first = speaker(s);
+    const other = s.players.find((p) => p.id !== first)!.id;
+    expect(() => act(s, other, { type: 'nominate', target: first })).toThrow(/своєї промови/);
+    expect(() => act(s, first, { type: 'nominate', target: first })).toThrow(/Самовисування/);
+    s = act(s, first, { type: 'nominate', target: 'p5' });
+    s = act(s, first, { type: 'nominate', target: 'p6' }); // передумав — замінює
+    expect(s.nominations.order).toEqual(['p6']);
+    s = act(s, first, { type: 'end_speech' });
+    const second = speaker(s);
+    expect(() => act(s, second, { type: 'nominate', target: 'p6' })).toThrow(/вже висунули/);
+  });
+
+  it('без кандидатів — ніхто не йде (голосування немає)', () => {
+    let s = skipDiscussion(toDay());
+    expect(s.phase).toBe('EXECUTION');
+    expect(s.execution?.outcome).toBe('nobody');
+  });
+
+  it('першого дня один кандидат — не голосуємо', () => {
+    let s = toDay();
+    s = act(s, speaker(s), { type: 'nominate', target: 'p5' });
+    s = skipDiscussion(s);
+    expect(s.phase).toBe('DEFENSE');
+    s = act(s, 'p5', { type: 'end_speech' });
+    expect(s.phase).toBe('EXECUTION');
+    expect(s.execution?.outcome).toBe('nobody');
+    expect(s.players.find((p) => p.id === 'p5')!.alive).toBe(true);
+  });
+
+  it('«За / Жду»: невикористані голоси дістаються останньому кандидату', () => {
+    let s = toDay();
+    s = act(s, speaker(s), { type: 'nominate', target: 'p5' });
+    s = act(s, speaker(s), { type: 'end_speech' });
+    s = act(s, speaker(s), { type: 'nominate', target: 'p6' });
+    s = skipDiscussion(s);
+    // виправдання p5, потім p6
+    expect(s.phase).toBe('DEFENSE');
+    expect(pub(s).speakerId).toBe('p5');
+    s = act(s, 'p5', { type: 'end_speech' });
+    expect(pub(s).speakerId).toBe('p6');
+    s = act(s, 'p6', { type: 'end_speech' });
+    expect(s.phase).toBe('VOTING');
+    expect(pub(s).voting?.currentId).toBe('p5');
+    // за p5 — троє, решта чекають
+    for (const v of ['p1', 'p2', 'p3']) s = act(s, v, { type: 'vote', target: 'p5' });
+    expect(() => act(s, 'p4', { type: 'vote', target: 'p6' })).toThrow(/іншого кандидата/);
+    for (const v of ['p4', 'p5', 'p6', 'p7', 'p8']) s = act(s, v, { type: 'wait' });
+    // p6 останній: усі 5 голосів, що лишилися, автоматично за нього
+    expect(s.phase).toBe('EXECUTION');
+    expect(s.execution?.targetId).toBe('p6');
+    const vote = s.chronicle.find((c) => c.kind === 'vote');
+    expect(vote && vote.kind === 'vote' && vote.counts).toEqual({ p5: 3, p6: 5 });
+  });
+
+  it('ведучий може додати й прибрати кандидата', () => {
+    let s = toDay();
+    s = E.handleAction(s, null, { type: '@candidate', playerId: 'p7', add: true }, ctx());
+    expect(s.nominations.order).toEqual(['p7']);
+    s = E.handleAction(s, null, { type: '@candidate', playerId: 'p7', add: false }, ctx());
+    expect(s.nominations.order).toEqual([]);
+  });
+
+  it('спортивна нічия: 30 с промови, переголосування, далі «вигнати всіх?»', () => {
+    let s = toDay({ tieRule: 'sport', votingMode: 'simple', defenseSeconds: 0 });
+    s = act(s, speaker(s), { type: 'nominate', target: 'p5' });
+    s = act(s, speaker(s), { type: 'end_speech' });
+    s = act(s, speaker(s), { type: 'nominate', target: 'p6' });
+    s = skipDiscussion(s);
+    expect(s.phase).toBe('VOTING'); // без виправдань
+    const split = (v: string) => (['p1', 'p2', 'p3', 'p6'].includes(v) ? 'p5' : 'p6');
+    s = voteAll(s, split);
+    expect(s.phase).toBe('DEFENSE');
+    expect(s.defense.kind).toBe('tie');
+    s = act(s, 'p5', { type: 'end_speech' });
+    s = act(s, 'p6', { type: 'end_speech' });
+    expect(s.phase).toBe('VOTING');
+    expect(s.voting.round).toBe(2);
+    s = voteAll(s, split);
+    expect(s.phase).toBe('TIE_VOTE');
+    for (const p of ['p1', 'p2', 'p3', 'p4', 'p7']) s = act(s, p, { type: 'tie_vote', yes: true });
+    for (const p of ['p5', 'p6', 'p8']) s = act(s, p, { type: 'tie_vote', yes: false });
+    expect(s.phase).toBe('EXECUTION');
+    expect(s.execution?.targetIds).toEqual(['p5', 'p6']);
+    expect(s.players.filter((p) => !p.alive).map((p) => p.id)).toEqual(['p5', 'p6']);
+  });
+
+  it('фоли: ведучий ставить і знімає, лічильник не йде в мінус', () => {
+    let s = toDay();
+    s = E.handleAction(s, null, { type: '@foul', playerId: 'p3', delta: 1 }, ctx());
+    s = E.handleAction(s, null, { type: '@foul', playerId: 'p3', delta: 1 }, ctx());
+    expect(pub(s).fouls).toEqual({ p3: 2 });
+    s = E.handleAction(s, null, { type: '@foul', playerId: 'p3', delta: -1 }, ctx());
+    s = E.handleAction(s, null, { type: '@foul', playerId: 'p3', delta: -1 }, ctx());
+    s = E.handleAction(s, null, { type: '@foul', playerId: 'p3', delta: -1 }, ctx());
+    expect(pub(s).fouls).toEqual({ p3: 0 });
+  });
+
+  it('підтвердження ролі: ніч починається, щойно всі підтвердили', () => {
+    let s = setup(MODERN);
+    for (const p of ids.slice(0, 7)) s = act(s, p, { type: 'confirm_role' });
+    expect(s.phase).toBe('ROLE_ASSIGN');
+    s = act(s, 'p8', { type: 'confirm_role' });
+    expect(s.phase).toBe('NIGHT');
+  });
+});
+
+describe('постріл мафії', () => {
+  const toNight2 = (shotRule: string) => {
+    let s = setup({ shotRule }); // класика: висування вимкнено
+    s = timeout(timeout(timeout(s))); // ніч 1 -> день 1
+    s = skipDiscussion(s);
+    s = voteAll(s, () => 'skip');
+    return timeout(s); // EXECUTION -> NIGHT 2
+  };
+
+  it('більшість: нічия, яку дон не підтримав — промах', () => {
+    let s = toNight2('majority');
+    expect(s.phase).toBe('NIGHT');
+    s.night.mafiaVotes = { p1: 'p5', p2: 'p6' };
+    s = timeout(s);
+    // дон голосував за p5, тож нічию вирішив дон
+    expect(s.lastNight?.killedIds).toEqual(['p5']);
+  });
+
+  it('одноголосно: різні цілі — промах, постріл не змінюється, свої не бачать пострілу', () => {
+    let s = toNight2('unanimous');
+    s = act(s, 'p1', { type: 'night', kind: 'kill', target: 'p5' });
+    expect(() => act(s, 'p1', { type: 'night', kind: 'kill', target: 'p6' })).toThrow(/змінити не можна/);
+    expect(E.getPlayerView(s, 'p2')!.night!.teamVotes).toEqual({});
+    s = act(s, 'p2', { type: 'night', kind: 'kill', target: 'p6' });
+    s = timeout(s);
+    expect(s.lastNight?.killedIds).toEqual([]);
+  });
+
+  it('одноголосно: однакова ціль — влучання', () => {
+    let s = toNight2('unanimous');
+    s = act(s, 'p1', { type: 'night', kind: 'kill', target: 'p7' });
+    s = act(s, 'p2', { type: 'night', kind: 'kill', target: 'p7' });
+    s = timeout(s);
+    expect(s.lastNight?.killedIds).toEqual(['p7']);
   });
 });

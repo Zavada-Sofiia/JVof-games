@@ -41,7 +41,14 @@ export function getMafiaAudioPolicy(s: MafiaState): AudioPolicy {
       speakers = s.players.filter((p) => p.alive).map((p) => p.id);
       note = 'Вільна хвилина: говорять усі живі';
       break;
+    case 'DEFENSE': {
+      const speaker = s.defense.queue[s.defense.index];
+      if (speaker && !s.discussion.timeUp) speakers = [speaker];
+      note = s.defense.kind === 'tie' ? 'Нічия: промова кандидата' : 'Виправдання кандидата';
+      break;
+    }
     case 'VOTING':
+    case 'TIE_VOTE':
       note = 'Голосування: мікрофони вимкнені';
       break;
     case 'EXECUTION':

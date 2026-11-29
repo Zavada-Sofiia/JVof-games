@@ -1787,3 +1787,48 @@ a.game-card:hover {
   border-color: var(--border-strong);
   background: var(--accent-soft);
 }
+
+/* ---------- Мафія: покрокове голосування ---------- */
+.seq-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.seq-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.7rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, rgba(255, 255, 255, 0.03));
+}
+.seq-item .badge {
+  margin-left: auto;
+}
+.seq-item .badge + .badge {
+  margin-left: 0.3rem;
+}
+.seq-item.done {
+  opacity: 0.55;
+}
+.seq-item.current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 18px -6px var(--accent);
+  font-weight: 700;
+}
+
+/* список у рядку налаштування не налазить на назву */
+.setting-row > .grow {
+  min-width: 0;
+}
+.setting-row .input.compact {
+  flex: none;
+  max-width: 55%;
+}
+.ellipsis {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

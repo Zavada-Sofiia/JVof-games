@@ -25,7 +25,11 @@ export type ControlAction =
   | { type: '@extend'; ms: number }
   | { type: '@stop' }
   | { type: '@remove_player'; playerId: string }
-  | { type: '@host_left' };
+  | { type: '@host_left' }
+  /** Фол гравцю (delta = +1 / -1) */
+  | { type: '@foul'; playerId: string; delta: number }
+  /** Ведучий додає/прибирає кандидата на голосування */
+  | { type: '@candidate'; playerId: string; add: boolean };
 
 export function isControlAction(a: unknown): a is ControlAction {
   return typeof a === 'object' && a !== null && typeof (a as { type?: unknown }).type === 'string' && (a as { type: string }).type.startsWith('@');

@@ -104,23 +104,50 @@ function runBot(name: string, token: string, id: string) {
     const g = state?.game?.publicState as MafiaPublicState | undefined;
     const v = view;
     if (!g || !v || (!v.me?.alive && !(g.phase === 'EXECUTION' && g.execution?.targetId === id))) return;
-    const key = `${g.phaseKey}:${g.phase}:${g.speakerId}:${g.voting?.round}`;
+    const key = `${g.phaseKey}:${g.phase}:${g.speakerId}:${g.voting?.round}:${g.voting?.currentId}`;
     if (acted === key) return;
     const others = g.players.filter((p) => p.alive && p.id !== id).map((p) => p.id);
-    const mine = (g.phase === 'DAY_DISCUSSION' && g.speakerId === id) || (g.phase === 'EXECUTION' && g.execution?.targetId === id && g.execution.speech);
-    if (g.phase === 'NIGHT') {
+    const mine =
+      ((g.phase === 'DAY_DISCUSSION' || g.phase === 'DEFENSE') && g.speakerId === id) ||
+      (g.phase === 'EXECUTION' && g.execution?.targetId === id && g.execution.speech);
+    if (g.phase === 'ROLE_ASSIGN') {
+      if (v.roleConfirmed) return;
+      acted = key;
+      await delay(800 + Math.random() * 2500);
+      act({ type: 'confirm_role' });
+    } else if (g.phase === 'NIGHT') {
       if (!v.night) return; // приватний стан ще не прийшов
       acted = key;
       await delay(1500 + Math.random() * 3000);
       const mates = new Set(v.teammates.map((t) => t.id));
-      if (v.night.canKill) act({ type: 'night', kind: 'kill', target: pick(others.filter((o) => !mates.has(o))) });
+      const victims = others.filter((o) => !mates.has(o));
+      // «обхід»: свої постріли не видно, тож боти-мафія домовились заздалегідь — стріляють у найменший номер
+      const sorted = [...victims].sort((a, b) => (g.players.find((p) => p.id === a)?.seat ?? 0) - (g.players.find((p) => p.id === b)?.seat ?? 0));
+      const target = g.settings.shotRule === 'unanimous' && !v.night.maniac ? sorted[0] : pick(victims);
+      if (v.night.canKill && target) act({ type: 'night', kind: 'kill', target });
       if (v.night.check) act({ type: 'night', kind: 'check', target: pick(others) });
       if (v.night.canHeal) act({ type: 'night', kind: 'heal', target: pick(v.night.cannotHealSelf ? others : [...others, id]) });
       if (v.night.canVisit) act({ type: 'night', kind: 'visit', target: pick(others.filter((o) => o !== v.night!.cannotVisitId)) });
     } else if (mine) {
       acted = key;
       await delay(2500);
+      // половина ботів висуває когось, кого ще не висунули
+      if (view?.canNominate && Math.random() < 0.5) {
+        const free = others.filter((o) => !g.nominations.order.includes(o) && o !== g.alibiId);
+        if (free.length) act({ type: 'nominate', target: pick(free) });
+        await delay(800);
+      }
       act({ type: 'end_speech' });
+    } else if (g.phase === 'VOTING' && g.voting?.mode === 'sequential') {
+      if (!v.canSeqVote || !g.voting.currentId) return;
+      acted = key;
+      await delay(800 + Math.random() * 2500);
+      if (g.voting.currentId !== id && Math.random() < 0.4) act({ type: 'vote', target: g.voting.currentId });
+      else act({ type: 'wait' });
+    } else if (g.phase === 'TIE_VOTE') {
+      acted = key;
+      await delay(1000 + Math.random() * 2000);
+      act({ type: 'tie_vote', yes: Math.random() < 0.5 });
     } else if (g.phase === 'VOTING') {
       acted = key;
       await delay(1000 + Math.random() * 3000);

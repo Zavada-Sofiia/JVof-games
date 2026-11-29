@@ -225,6 +225,8 @@ export interface ClientToServerEvents {
   'admin:remove_from_game': (p: { userId: string }, ack: Ack) => void;
   'admin:mute_all': (p: { kind: 'mic' | 'cam'; muted: boolean }, ack: Ack) => void;
   'admin:clear_chat': (ack: Ack) => void;
+  /** Суддівські дії в грі: фол гравцю, додати/прибрати кандидата */
+  'admin:judge': (p: { kind: 'foul'; userId: string; delta: 1 | -1 } | { kind: 'candidate'; userId: string; add: boolean }, ack: Ack) => void;
   /** Ручна роздача ролей (лише власниця сайту). null — скасувати */
   'admin:assign_roles': (p: { roles: Record<string, string> | null }, ack: Ack) => void;
   'game:action': (p: { action: unknown }, ack: Ack) => void;
